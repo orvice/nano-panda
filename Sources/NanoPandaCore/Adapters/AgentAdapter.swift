@@ -62,6 +62,11 @@ public struct AgentAdapter {
         return result.servers
     }
 
+    /// 把单个 MCP 条目写入一个全新的工具配置文件时得到的文本，供展示和复制。
+    public func snippet(for server: MCPServer) throws -> String {
+        try ConfigEncoding.text(merge(nil, servers: [server], removing: []))
+    }
+
     public static func paste(_ text: String, defaultID: String) throws -> [MCPServer] {
         let adapter = AgentAdapter(.claudeCode)
         let document: JSONDocument
@@ -126,7 +131,8 @@ public struct AgentAdapter {
         return Data(output.utf8)
     }
 
-    func warnings(for server: MCPServer) -> [String] {
+    /// 该工具无法完整支持此 MCP 的原因，例如 Claude Desktop 无法启动远程服务。
+    public func warnings(for server: MCPServer) -> [String] {
         var warnings: [String] = []
         if tool == .claudeDesktop && server.transport.isRemote {
             warnings.append("Claude Desktop 的本地配置可能无法启动远程 MCP「\(server.id)」。")

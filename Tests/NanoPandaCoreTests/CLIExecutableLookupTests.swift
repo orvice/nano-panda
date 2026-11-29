@@ -65,6 +65,26 @@ final class CLIExecutableLookupTests: XCTestCase {
         XCTAssertEqual(lookup.find("fixture-cli")?.source, .commonDirectory)
     }
 
+    func testCanLaunchHandlesBareAbsoluteAndRelativeCommands() throws {
+        let bin = try directory("bin")
+        let tool = try file("mcp-server", in: bin)
+        let plain = try file("notes.txt", in: bin, permissions: 0o644)
+        let lookup = CLIExecutableLookup(path: bin.path, commonDirectories: [])
+
+        XCTAssertTrue(lookup.canLaunch("mcp-server"))
+        XCTAssertTrue(lookup.canLaunch("  mcp-server \n"))
+        XCTAssertFalse(lookup.canLaunch("missing-server"))
+        XCTAssertFalse(lookup.canLaunch(""))
+
+        XCTAssertTrue(lookup.canLaunch(tool.path))
+        XCTAssertFalse(lookup.canLaunch(plain.path))
+        XCTAssertFalse(lookup.canLaunch(bin.path))
+        XCTAssertFalse(lookup.canLaunch(bin.appendingPathComponent("missing").path))
+
+        // 相对路径取决于 Agent 工具的工作目录，无法判断时不误报。
+        XCTAssertTrue(lookup.canLaunch("./bin/server"))
+    }
+
     private func directory(_ name: String) throws -> URL {
         let directory = root.appendingPathComponent(name, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

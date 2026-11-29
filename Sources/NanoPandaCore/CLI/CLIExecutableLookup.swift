@@ -47,6 +47,23 @@ public struct CLIExecutableLookup {
         return nil
     }
 
+    /// 判断 MCP 的启动命令能否被找到。
+    ///
+    /// 裸命令按 PATH 与常用目录查找；绝对路径和 `~/` 路径直接检查；其他带斜杠的相对路径取决于
+    /// Agent 工具启动时的工作目录，无法在这里判断，按存在处理以避免误报。
+    public func canLaunch(_ command: String) -> Bool {
+        let command = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !command.isEmpty, !command.utf8.contains(0) else { return false }
+        if command.hasPrefix("/") || command.hasPrefix("~/") {
+            let path = (command as NSString).expandingTildeInPath
+            let target = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+            let values = try? target.resourceValues(forKeys: [.isRegularFileKey])
+            return values?.isRegularFile == true && FileManager.default.isExecutableFile(atPath: path)
+        }
+        if command.contains("/") { return true }
+        return find(command) != nil
+    }
+
     private func firstExecutable(_ command: String, in directories: [URL]) -> URL? {
         for directory in directories {
             let candidate = directory.appendingPathComponent(command, isDirectory: false)
