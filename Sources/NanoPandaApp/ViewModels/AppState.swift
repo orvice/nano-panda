@@ -4,18 +4,31 @@ import Observation
 
 enum Destination: Hashable {
     case overview, server(String), matrix, tools, cli, cloud
+}
 
-    var isServerWorkspace: Bool {
+enum ActiveSheet: String, Identifiable {
+    case new, edit, paste, scan, sync, path, restore, inspect, importArchive, exportArchive
+    case cloudConflicts, cloudRestore, cloudCreateSnapshot
+    var id: Self { self }
+}
+
+/// 服务工作区底部胶囊栏的分页。
+enum ServerTab: String, CaseIterable, Identifiable {
+    case overview, environment, source, audit
+    var id: Self { self }
+
+    func title(remote: Bool) -> String {
         switch self {
-        case .overview, .server: return true
-        case .matrix, .tools, .cli, .cloud: return false
+        case .overview: return "概览"
+        case .environment: return remote ? "请求头" : "环境变量"
+        case .source: return "JSON 源码"
+        case .audit: return "安全审计"
         }
     }
 }
 
-enum ActiveSheet: String, Identifiable {
-    case new, paste, scan, sync, path, restore, inspect, importArchive, exportArchive
-    case cloudConflicts, cloudRestore, cloudCreateSnapshot
+enum ServerFilter: String, CaseIterable, Identifiable {
+    case all = "全部", stdio = "Stdio", remote = "远程"
     var id: Self { self }
 }
 
@@ -28,10 +41,14 @@ final class AppState {
     private(set) var snapshots: [BackupSnapshot] = []
     private(set) var canEdit = false
     var destination: Destination? = .overview
+    var serverTab = ServerTab.overview
+    var serverFilter = ServerFilter.all
     var sheet: ActiveSheet?
     var discovery: DiscoveryResult?
     var restorePlan: RestorePlan?
     var editingTool: ToolID = .claudeCode
+    var editingServerID: String?
+    var deletionCandidate: String?
     var failure: String?
     var backupIssue: String?
     var matrixEdits: [ToolAssignment: Bool] = [:]
@@ -39,10 +56,14 @@ final class AppState {
     var cliSearch = ""
     var searchRequest = 0
     var previewRegistry: Registry?
+    private(set) var canGoBack = false
+    private(set) var canGoForward = false
     @ObservationIgnored private var deferredCloudConflict = false
+    @ObservationIgnored private var backStack: [Destination] = []
+    @ObservationIgnored private var forwardStack: [Destination] = []
+    @ObservationIgnored private var isTraversingHistory = false
 
-    init() {
-        let engine = SyncEngine()
+    init(engine: SyncEngine = SyncEngine()) {
         self.engine = engine
         cloud = CloudWorkspaceState(store: engine.store)
         plan = engine.preview(Registry())
@@ -131,8 +152,79 @@ final class AppState {
     }
 
     func focusSearch() {
-        if destination == .matrix || destination == .tools || destination == .cloud { destination = .overview }
+        // 搜索结果显示在侧栏的服务列表中，侧栏被收起时需要先展开。
+        if destination != .cli { UserDefaults.standard.set(true, forKey: "sidebarExpanded") }
         searchRequest += 1
+    }
+
+    var visibleServers: [MCPServer] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return servers.filter { server in
+            (serverFilter == .all || server.transport.isRemote == (serverFilter == .remote)) &&
+                (query.isEmpty || server.id.localizedCaseInsensitiveContains(query) ||
+                 server.tags.contains { $0.localizedCaseInsensitiveContains(query) })
+        }
+    }
+
+    func edit(_ id: String) {
+        guard canEdit else { return }
+        editingServerID = id
+        sheet = .edit
+    }
+
+    // MARK: 导航历史
+
+    /// 由视图在 `destination` 变化时调用，记录后退与前进栈。
+    func destinationDidChange(from old: Destination?, to new: Destination?) {
+        if isTraversingHistory {
+            isTraversingHistory = false
+            return
+        }
+        guard let old, old != new else { return }
+        backStack.append(old)
+        if backStack.count > 50 { backStack.removeFirst() }
+        forwardStack.removeAll()
+        updateHistoryFlags()
+    }
+
+    func goBack() { traverseHistory(backward: true) }
+    func goForward() { traverseHistory(backward: false) }
+
+    private func traverseHistory(backward: Bool) {
+        while let target = backward ? backStack.popLast() : forwardStack.popLast() {
+            if case let .server(id) = target, !registry.servers.contains(where: { $0.id == id }) { continue }
+            if let current = destination {
+                if backward { forwardStack.append(current) } else { backStack.append(current) }
+            }
+            isTraversingHistory = target != destination
+            destination = target
+            break
+        }
+        updateHistoryFlags()
+    }
+
+    private func updateHistoryFlags() {
+        canGoBack = !backStack.isEmpty
+        canGoForward = !forwardStack.isEmpty
+    }
+
+    // MARK: 逐工具的分配状态
+
+    /// 暂存的分配修改尚未写入任何文件，因此一律视为待写入。
+    func assignmentState(_ server: MCPServer, in tool: ToolID) -> AssignmentState {
+        if matrixEdits[ToolAssignment(serverID: server.id, tool: tool)] != nil { return .pending }
+        return plan.state(of: server, in: tool)
+    }
+
+    func overview(for server: MCPServer) -> ServerOverview {
+        ServerOverview(server: server, entries: ToolID.workspaceOrder.map {
+            ServerOverview.ToolEntry(tool: $0, state: assignmentState(server, in: $0))
+        })
+    }
+
+    func toggleAssignment(_ server: MCPServer, in tool: ToolID) {
+        guard canEdit else { return }
+        stage(server, in: tool, enabled: !enabled(server, in: tool))
     }
 
     func inspect(_ tool: ToolID) {
@@ -274,6 +366,7 @@ final class AppState {
             updated.servers.removeAll { $0.id == id }
             try save(updated)
             destination = .overview
+            if sheet == .edit { sheet = nil }
         }
     }
 

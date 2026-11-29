@@ -478,19 +478,45 @@ struct CloudSyncView: View {
     }
 }
 
+extension CloudWorkspaceState {
+    enum Tone { case progress, warning, error, ok, idle }
+
+    var tone: Tone {
+        if isSyncing { return .progress }
+        if conflict != nil { return .warning }
+        if syncError != nil || (configuration == nil && configurationError != nil) { return .error }
+        if localChangesPending, configuration != nil { return .warning }
+        return summary != nil ? .ok : .idle
+    }
+
+    /// 云端同步状态对应的指示色。
+    var tint: Color {
+        switch tone {
+        case .progress: return WorkspaceStyle.blue
+        case .warning: return WorkspaceStyle.amber
+        case .error: return WorkspaceStyle.red
+        case .ok: return WorkspaceStyle.green
+        case .idle: return WorkspaceStyle.muted
+        }
+    }
+
+    /// 同一状态用于文字的深色版本。
+    var ink: Color {
+        switch tone {
+        case .progress: return WorkspaceStyle.blue
+        case .warning: return WorkspaceStyle.amberInk
+        case .error: return WorkspaceStyle.red
+        case .ok: return WorkspaceStyle.greenInk
+        case .idle: return WorkspaceStyle.muted
+        }
+    }
+}
+
 struct CloudStatusBadge: View {
     let cloud: CloudWorkspaceState
     var filled = true
 
-    private var color: Color {
-        if cloud.isSyncing { return WorkspaceStyle.blue }
-        if cloud.conflict != nil { return WorkspaceStyle.amber }
-        if cloud.syncError != nil || (cloud.configuration == nil && cloud.configurationError != nil) {
-            return WorkspaceStyle.red
-        }
-        if cloud.localChangesPending, cloud.configuration != nil { return WorkspaceStyle.amber }
-        return cloud.summary != nil ? WorkspaceStyle.green : WorkspaceStyle.muted
-    }
+    private var color: Color { cloud.tint }
 
     var body: some View {
         HStack(spacing: 5) {

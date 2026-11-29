@@ -100,7 +100,7 @@ struct ToolSettingsView: View {
             GridRow {
                 Text("时间")
                 Text("工具")
-                Text("文件")
+                Text("文件").frame(maxWidth: .infinity, alignment: .leading)
                 Text("触发原因")
                 Text("操作").gridColumnAlignment(.trailing)
             }
@@ -120,6 +120,7 @@ struct ToolSettingsView: View {
                     Text(snapshot.tool.title).lineLimit(1)
                     Text(URL(fileURLWithPath: snapshot.originalPath).lastPathComponent)
                         .font(WorkspaceStyle.mono).lineLimit(1).truncationMode(.middle).help(snapshot.originalPath)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     Text(trigger(snapshot))
                         .foregroundStyle(WorkspaceStyle.secondary)
                     Button("预览与恢复") { state.startRestore(snapshot) }
@@ -131,9 +132,9 @@ struct ToolSettingsView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.white, in: RoundedRectangle(cornerRadius: 10))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(WorkspaceStyle.border) }
+        .background(.white, in: RoundedRectangle(cornerRadius: Corner.lg))
+        .clipShape(RoundedRectangle(cornerRadius: Corner.lg))
+        .overlay { RoundedRectangle(cornerRadius: Corner.lg).strokeBorder(WorkspaceStyle.border) }
     }
 
     private func shortPath(_ path: String) -> String {
@@ -246,25 +247,35 @@ struct RestoreSheet: View {
     @State private var error: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("恢复 \(preview.snapshot.tool.title) 配置").font(.title2.bold())
-            Text(preview.snapshot.originalPath).font(.system(.caption, design: .monospaced))
-                .foregroundStyle(.secondary).textSelection(.enabled)
+        VStack(alignment: .leading, spacing: Gap.md) {
+            VStack(alignment: .leading, spacing: Gap.xs) {
+                Text("恢复 \(preview.snapshot.tool.title) 配置").font(WorkspaceStyle.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Text(preview.snapshot.originalPath).font(WorkspaceStyle.mono)
+                    .foregroundStyle(WorkspaceStyle.muted).textSelection(.enabled)
+            }
             if !preview.snapshot.existed {
                 Label("此快照记录的是文件尚未创建，恢复将移除当前文件。", systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
+                    .font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.amberInk)
             }
-            DiffView(diff: preview.diff).border(.quaternary)
-            if let error { Text(error).foregroundStyle(.red) }
-            HStack {
+            DiffView(diff: preview.diff)
+                .clipShape(RoundedRectangle(cornerRadius: Corner.sm))
+                .overlay { RoundedRectangle(cornerRadius: Corner.sm).strokeBorder(WorkspaceStyle.border) }
+            if let error {
+                Label(error, systemImage: "exclamationmark.circle")
+                    .font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.red)
+            }
+            HStack(spacing: Gap.sm) {
                 Spacer()
-                Button("取消") { state.sheet = nil }.keyboardShortcut(.cancelAction)
+                Button("取消") { state.sheet = nil }
+                    .buttonStyle(WorkspaceButton()).keyboardShortcut(.cancelAction)
                 Button("恢复此备份") {
                     do { try state.restore(preview) }
                     catch { self.error = error.localizedDescription }
                 }
                 .buttonStyle(WorkspaceButton(kind: .primary)).disabled(!preview.hasChanges)
             }
-        }.padding(20).frame(width: 690, height: 480)
+        }
+        .padding(Gap.xl).frame(width: 690, height: 480)
     }
 }

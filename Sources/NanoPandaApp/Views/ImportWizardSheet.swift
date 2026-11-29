@@ -6,93 +6,118 @@ struct ImportWizardSheet: View {
     let discovery: DiscoveryResult
     @State private var choices: [String: ImportChoice] = [:]
     @State private var error: String?
-    @State private var selection: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("扫描本机导入").font(.title2.bold())
+        VStack(alignment: .leading, spacing: Gap.md) {
+            VStack(alignment: .leading, spacing: Gap.xs) {
+                Text("扫描本机导入").font(WorkspaceStyle.headline).accessibilityAddTraits(.isHeader)
+                Text("这些 MCP 来自各 Agent 工具现有的配置文件。同名但配置不同的条目需要选择导入方式。")
+                    .font(WorkspaceStyle.body).foregroundStyle(WorkspaceStyle.muted)
+            }
             if discovery.groups.isEmpty && discovery.issues.isEmpty {
                 ContentUnavailableView("未发现 MCP", systemImage: "magnifyingglass",
-                                       description: Text("可以在「工具与备份」中检查配置路径。"))
+                                       description: Text("可以在「Agent 工具」页检查配置路径。"))
+                    .frame(maxHeight: .infinity)
             } else {
-                List(selection: $selection) {
-                    ForEach(discovery.groups) { group in
-                        VStack(alignment: .leading, spacing: 7) {
-                            HStack {
-                                Text(group.id).font(.headline)
-                                Spacer()
-                                if group.isConflict {
-                                    Label("同名冲突", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                                }
-                            }
-                            Text(group.sources.map { source in
-                                source.tool.title + (source.server.enabledTools.contains(source.tool) ? "" : "（停用）")
-                            }.joined(separator: " · "))
-                            .foregroundStyle(.secondary)
-                            if group.isConflict {
-                                if let existing = group.existing {
-                                    transport("中央配置库", server: existing)
-                                }
-                                ForEach(group.sources) { source in
-                                    transport(source.tool.title, server: source.server)
-                                }
-                            }
-                            Picker("导入方式", selection: Binding(
-                                get: { choices[group.id] },
-                                set: { choices[group.id] = $0 }
-                            )) {
-                                Text(group.isConflict ? "请选择" : "合并工具分配").tag(Optional<ImportChoice>.none)
-                                if group.existing != nil {
-                                    Text("使用中央配置库版本").tag(ImportChoice.existing as ImportChoice?)
-                                }
-                                ForEach(group.sources) { source in
-                                    Text("使用 \(source.tool.title) 版本").tag(ImportChoice.source(source.tool) as ImportChoice?)
-                                }
-                                if group.isConflict {
-                                    Text("另存为独立条目").tag(ImportChoice.separate as ImportChoice?)
-                                }
-                                Text("跳过").tag(ImportChoice.skip as ImportChoice?)
-                            }
-                        }.padding(.vertical, 4).tag(group.id)
+                ScrollView {
+                    VStack(spacing: Gap.sm) {
+                        ForEach(discovery.groups) { group in groupCard(group) }
+                        if !discovery.issues.isEmpty { issuesCard }
                     }
-                    if !discovery.issues.isEmpty {
-                        Section("读取问题") {
-                            ForEach(ToolID.allCases) { tool in
-                                if let issues = discovery.issues[tool] {
-                                    Text(tool.title + " · " + issues.joined(separator: "\n"))
-                                        .foregroundStyle(.orange)
-                                }
-                            }
-                        }
-                    }
-                }.border(.quaternary)
+                    .padding(1)
+                }
             }
-            if let error { Text(error).foregroundStyle(.red) }
-            HStack {
+            if let error {
+                Label(error, systemImage: "exclamationmark.circle")
+                    .font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.red)
+            }
+            HStack(spacing: Gap.sm) {
                 Spacer()
-                Button("取消") { state.sheet = nil }.keyboardShortcut(.cancelAction)
+                Button("取消") { state.sheet = nil }
+                    .buttonStyle(WorkspaceButton()).keyboardShortcut(.cancelAction)
                 Button("导入") {
                     do { try state.importDiscovery(discovery, choices: choices) }
                     catch { self.error = error.localizedDescription }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(WorkspaceButton(kind: .primary))
                 .keyboardShortcut(.defaultAction)
                 .disabled(discovery.groups.isEmpty || discovery.groups.contains { $0.isConflict && choices[$0.id] == nil })
             }
-        }.padding(20).frame(width: 700, height: 600)
+        }
+        .padding(Gap.xl).frame(width: 700, height: 600)
+    }
+
+    private func groupCard(_ group: ImportGroup) -> some View {
+        VStack(alignment: .leading, spacing: Gap.sm) {
+            HStack {
+                Text(group.id).font(WorkspaceStyle.title)
+                Spacer()
+                if group.isConflict {
+                    Label("同名冲突", systemImage: "exclamationmark.triangle")
+                        .font(WorkspaceStyle.smallLabel).foregroundStyle(WorkspaceStyle.amberInk)
+                }
+            }
+            Text(group.sources.map { source in
+                source.tool.title + (source.server.enabledTools.contains(source.tool) ? "" : "（停用）")
+            }.joined(separator: " · "))
+            .font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.muted)
+            if group.isConflict {
+                if let existing = group.existing {
+                    transport("中央配置库", server: existing)
+                }
+                ForEach(group.sources) { source in
+                    transport(source.tool.title, server: source.server)
+                }
+            }
+            HStack(spacing: Gap.sm) {
+                Text("导入方式").font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.muted)
+                Picker("导入方式", selection: Binding(
+                    get: { choices[group.id] },
+                    set: { choices[group.id] = $0 }
+                )) {
+                    Text(group.isConflict ? "请选择" : "合并工具分配").tag(Optional<ImportChoice>.none)
+                    if group.existing != nil {
+                        Text("使用中央配置库版本").tag(ImportChoice.existing as ImportChoice?)
+                    }
+                    ForEach(group.sources) { source in
+                        Text("使用 \(source.tool.title) 版本").tag(ImportChoice.source(source.tool) as ImportChoice?)
+                    }
+                    if group.isConflict {
+                        Text("另存为独立条目").tag(ImportChoice.separate as ImportChoice?)
+                    }
+                    Text("跳过").tag(ImportChoice.skip as ImportChoice?)
+                }
+                .labelsHidden()
+            }
+        }
+        .workspaceCard(padding: Gap.md)
+    }
+
+    private var issuesCard: some View {
+        VStack(alignment: .leading, spacing: Gap.sm) {
+            Text("读取问题").font(WorkspaceStyle.title)
+            ForEach(ToolID.allCases) { tool in
+                if let issues = discovery.issues[tool] {
+                    Label(tool.title + " · " + issues.joined(separator: "\n"), systemImage: "exclamationmark.triangle")
+                        .font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.amberInk)
+                }
+            }
+        }
+        .workspaceCard(padding: Gap.md)
     }
 
     private func transport(_ title: String, server: MCPServer) -> some View {
         DisclosureGroup(title) {
             Text(transportSummary(server.transport))
-                .font(.system(.caption, design: .monospaced))
+                .font(WorkspaceStyle.mono)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let tool = server.enabledTools.first, let extra = server.perToolOverrides[tool] {
                 Text("工具专用字段 · " + extra.fields.keys.sorted().joined(separator: "、"))
-                    .foregroundStyle(.secondary)
+                    .font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.muted)
             }
         }
+        .font(WorkspaceStyle.small)
     }
 
     private func transportSummary(_ transport: Transport) -> String {
