@@ -46,7 +46,7 @@ public enum SecretMask {
 
     /// 遮罩后的值。保留已知令牌前缀和末四位，便于辨认，但不暴露长度。
     public static func masked(_ value: String) -> String {
-        guard !value.isEmpty else { return "" }
+        guard !value.isEmpty, !isReference(value) else { return value }
         guard value.count >= 16 else { return bullets }
         let prefix = knownPrefixes.first { value.hasPrefix($0) } ?? ""
         return prefix + bullets + String(value.suffix(4))
@@ -57,16 +57,29 @@ public enum SecretMask {
     public static func maskedURL(_ value: String) -> String {
         guard let components = URLComponents(string: value) else { return value }
         var result = value
-        if let password = components.percentEncodedPassword, !password.isEmpty, !isReference(password),
+        if urlHasPassword(value), let password = components.percentEncodedPassword,
            let range = result.range(of: ":" + password + "@") {
             result.replaceSubrange(range, with: ":" + bullets + "@")
         }
-        for item in components.percentEncodedQueryItems ?? [] {
-            guard let content = item.value, !content.isEmpty, isSensitiveKey(item.name), !isReference(content),
-                  let range = result.range(of: item.name + "=" + content) else { continue }
-            result.replaceSubrange(range, with: item.name + "=" + bullets)
+        let queryEnd = result.firstIndex(of: "#") ?? result.endIndex
+        guard let separator = result[..<queryEnd].firstIndex(of: "?") else { return result }
+        let query = result.index(after: separator)..<queryEnd
+        let items = result[query].split(separator: "&", omittingEmptySubsequences: false).map { item in
+            guard let equals = item.firstIndex(of: "=") else { return String(item) }
+            let name = String(item[..<equals])
+            let content = String(item[item.index(after: equals)...])
+            guard isSensitiveQueryValue(name: name.removingPercentEncoding ?? name,
+                                        value: content.removingPercentEncoding ?? content)
+            else { return String(item) }
+            return name + "=" + bullets
         }
+        result.replaceSubrange(query, with: items.joined(separator: "&"))
         return result
+    }
+
+    static func isSensitiveQueryValue(name: String, value: String?) -> Bool {
+        guard let value else { return false }
+        return !value.isEmpty && isSensitiveKey(name) && !isReference(value)
     }
 
     static func urlHasPassword(_ value: String) -> Bool {
@@ -96,7 +109,7 @@ public enum SecretMask {
             var output = argument
             var nextFlag: String?
             if let flag = pendingFlag, !argument.hasPrefix("-") {
-                if isSecretCandidate(argument) {
+                if isSecretArgument(name: flag, value: argument) {
                     output = maskedPreservingScheme(argument)
                     labels.append(flag)
                 }
@@ -104,22 +117,28 @@ public enum SecretMask {
                 if let equals = argument.firstIndex(of: "=") {
                     let name = String(argument[..<equals])
                     let value = String(argument[argument.index(after: equals)...])
-                    if isSecretCandidate(value), isSensitiveKey(name) || looksLikeToken(value) {
+                    if let header = maskedHeader(value) {
+                        output = name + "=" + header.text
+                        labels.append(header.name)
+                    } else if isSecretArgument(name: name, value: value) {
                         output = name + "=" + maskedPreservingScheme(value)
+                        labels.append(name)
+                    } else if let url = maskedURLArgument(value) {
+                        output = name + "=" + url
                         labels.append(name)
                     }
                 } else if isSensitiveKey(argument) {
                     nextFlag = argument
                 }
-            } else if urlHasPassword(argument) {
-                output = maskedURL(argument)
+            } else if let url = maskedURLArgument(argument) {
+                output = url
                 labels.append("第 \(index + 1) 个参数")
             } else if looksLikeToken(argument) {
                 output = maskedPreservingScheme(argument)
                 labels.append("第 \(index + 1) 个参数")
-            } else if let (head, name, value) = headerParts(argument), isSensitiveKey(name), isSecretCandidate(value) {
-                output = head + maskedPreservingScheme(value)
-                labels.append(name)
+            } else if let header = maskedHeader(argument) {
+                output = header.text
+                labels.append(header.name)
             }
             masked.append(output)
             pendingFlag = nextFlag
@@ -127,11 +146,25 @@ public enum SecretMask {
         return (masked, labels)
     }
 
-    /// 非空、不是变量引用、也不是数字或布尔值（例如 `--max-tokens 4096`）的值才可能是凭据。
-    private static func isSecretCandidate(_ value: String) -> Bool {
+    private static func isSecretArgument(name: String, value: String) -> Bool {
         let text = value.trimmingCharacters(in: .whitespaces)
         guard !text.isEmpty, !isReference(text) else { return false }
-        return Int(text) == nil && !["true", "false", "yes", "no"].contains(text.lowercased())
+        if ["--max-tokens", "--min-tokens", "--max-output-tokens"].contains(name.lowercased()), Int(text) != nil {
+            return false
+        }
+        return isSensitiveKey(name) || looksLikeToken(text)
+    }
+
+    private static func maskedHeader(_ argument: String) -> (text: String, name: String)? {
+        guard let (head, name, value) = headerParts(argument), isSensitiveKey(name),
+              isSecretArgument(name: name, value: value) else { return nil }
+        return (head + maskedPreservingScheme(value), name)
+    }
+
+    private static func maskedURLArgument(_ argument: String) -> String? {
+        guard argument.contains("://") else { return nil }
+        let text = maskedURL(argument)
+        return text == argument ? nil : text
     }
 
     /// 保留 `Bearer `、`Basic `、`Token ` 前缀，只遮罩其后的凭据。

@@ -7,13 +7,18 @@ struct OverviewView: View {
 
     var body: some View {
         if state.servers.isEmpty {
-            emptyState
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(Gap.xl)
+            VStack(spacing: Gap.lg) {
+                if !state.registry.agentWrites.isEmpty { writeActivity }
+                emptyState.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .frame(maxWidth: 880)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(Gap.xl)
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: Gap.lg) {
                     statistics
+                    writeActivity
                     attention
                     ViewThatFits(in: .horizontal) {
                         HStack(alignment: .top, spacing: Gap.lg) {
@@ -64,13 +69,27 @@ struct OverviewView: View {
     private var statistics: some View {
         let servers = state.servers
         let remote = servers.filter { $0.transport.isRemote }.count
-        let covered = ToolID.workspaceOrder.filter { tool in servers.contains { $0.enabledTools.contains(tool) } }.count
+        let covered = ToolID.workspaceOrder.filter { tool in servers.contains { state.enabled($0, in: tool) } }.count
         let pending = state.pendingTools.count
         return ViewThatFits(in: .horizontal) {
             statisticGrid(columns: 4, servers: servers.count, remote: remote, covered: covered, pending: pending)
                 .frame(minWidth: 560)
             statisticGrid(columns: 2, servers: servers.count, remote: remote, covered: covered, pending: pending)
         }
+    }
+
+    private var writeActivity: some View {
+        let counts = state.writeActivity()
+        return VStack(alignment: .leading, spacing: Gap.md) {
+            CardHeader(symbol: "chart.line.uptrend.xyaxis", title: "近 14 天写入") {
+                Text("成功写入 \(Int(counts.reduce(0, +))) 次")
+                    .font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.muted)
+            }
+            Sparkline(values: counts)
+                .frame(height: 48)
+                .accessibilityHidden(true)
+        }
+        .workspaceCard()
     }
 
     private func statisticGrid(columns: Int, servers: Int, remote: Int, covered: Int, pending: Int) -> some View {
@@ -172,7 +191,7 @@ struct OverviewView: View {
 
     private func toolRow(_ tool: ToolID) -> some View {
         let change = state.plan.tools.first { $0.tool == tool }
-        let assigned = state.servers.filter { $0.enabledTools.contains(tool) }.count
+        let assigned = state.servers.filter { state.enabled($0, in: tool) }.count
         return Button { state.inspect(tool) } label: {
             HStack(spacing: Gap.sm) {
                 Text(tool.title).font(WorkspaceStyle.label).lineLimit(1)

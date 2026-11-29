@@ -168,7 +168,21 @@ public struct Registry: Codable, Equatable {
     public var customPaths: [ToolID: String] = [:]
     public var receipts: [ToolID: SyncReceipt] = [:]
     var cloudRestorationID: UUID?
+    private var agentWriteHistory: [ToolID: [Date]]?
+    public var agentWrites: [ToolID: [Date]] { agentWriteHistory ?? [:] }
     public init() {}
+
+    mutating func recordAgentWrites(_ tools: [ToolID], at date: Date) {
+        guard !tools.isEmpty else { return }
+        let cutoff = Calendar.current.date(byAdding: .day, value: -14, to: date) ?? date
+        var history = agentWrites
+        for tool in tools {
+            var dates = history[tool, default: []].filter { $0 >= cutoff }
+            dates.append(date)
+            history[tool] = dates
+        }
+        agentWriteHistory = history
+    }
 
     public mutating func set(_ assignment: ToolAssignment, enabled: Bool) {
         guard let index = servers.firstIndex(where: { $0.id == assignment.serverID }) else { return }

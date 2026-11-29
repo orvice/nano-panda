@@ -6,6 +6,7 @@ struct ServerOverview {
     struct ToolEntry: Identifiable, Equatable {
         let tool: ToolID
         let state: AssignmentState
+        let isEnabled: Bool
         var id: ToolID { tool }
     }
 
@@ -25,16 +26,16 @@ struct ServerOverview {
     func count(_ state: AssignmentState) -> Int { entries.filter { $0.state == state }.count }
     func tools(in state: AssignmentState) -> [ToolID] { entries.filter { $0.state == state }.map(\.tool) }
 
-    var assignedCount: Int { entries.count - count(.disabled) }
+    var assignedCount: Int { entries.filter(\.isEnabled).count }
     var waitingCount: Int { count(.pending) + count(.drift) }
 
     /// 已分配的工具占全部工具的比例。
     var coverage: Double { entries.isEmpty ? 0 : Double(assignedCount) / Double(entries.count) }
 
     var health: Health {
-        if assignedCount == 0 { return .idle }
         if count(.unavailable) > 0 { return .error }
         if waitingCount > 0 { return .pending }
+        if assignedCount == 0 { return .idle }
         return .synced
     }
 

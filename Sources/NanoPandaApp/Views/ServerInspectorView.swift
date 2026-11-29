@@ -193,7 +193,9 @@ struct ServerInspectorView: View {
 
     private func tile(_ entry: ServerOverview.ToolEntry) -> some View {
         let tone = entry.state.tile
-        let assigned = entry.state != .disabled
+        let assigned = entry.isEnabled
+        let status = assigned == server.enabledTools.contains(entry.tool)
+            ? entry.state.label : (assigned ? "待启用" : "待停用")
         return Button {
             state.toggleAssignment(server, in: entry.tool)
         } label: {
@@ -209,9 +211,9 @@ struct ServerInspectorView: View {
         }
         .buttonStyle(.plain)
         .disabled(!state.canEdit)
-        .help("\(entry.tool.title) · \(entry.state.label)。点击\(assigned ? "停用" : "启用")，同步变更后才会写入配置文件。")
+        .help("\(entry.tool.title) · \(status)。点击\(assigned ? "停用" : "启用")，同步变更后才会写入配置文件。")
         .accessibilityLabel(entry.tool.title)
-        .accessibilityValue(entry.state.label)
+        .accessibilityValue(status)
         .accessibilityHint(assigned ? "停用此工具" : "启用此工具")
     }
 

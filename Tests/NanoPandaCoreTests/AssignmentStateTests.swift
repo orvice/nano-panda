@@ -62,6 +62,26 @@ final class AssignmentStateTests: XCTestCase {
         XCTAssertEqual(plan.state(of: registry.servers[0], in: .codex), .pending)
     }
 
+    func testMissingToolOverridesOnlyMarkTheAffectedServerPending() throws {
+        var registry = Registry()
+        registry.servers = [server(args: []), MCPServer(
+            id: "other", transport: .stdio(command: "node", args: [], env: [:]), enabledTools: [.cursor, .codex]
+        )]
+        try engine.store.save(registry, replacing: Registry())
+        let synced = try engine.apply(engine.preview(registry))
+        registry = synced
+        for tool: ToolID in [.cursor, .codex] {
+            registry.servers[0].perToolOverrides[tool] = ServerOverride(fields: ["timeout": .integer(30)])
+        }
+        try engine.store.save(registry, replacing: synced)
+        let plan = engine.preview(registry)
+        XCTAssertEqual(plan.changeCount, 2)
+        for tool: ToolID in [.cursor, .codex] {
+            XCTAssertEqual(plan.state(of: registry.servers[0], in: tool), .pending)
+            XCTAssertEqual(plan.state(of: registry.servers[1], in: tool), .synced)
+        }
+    }
+
     func testRemovingAnAssignmentLeavesTheToolDisabledForThatServer() throws {
         var registry = Registry()
         registry.servers = [server(args: [])]

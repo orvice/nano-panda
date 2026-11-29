@@ -2,6 +2,18 @@ import XCTest
 @testable import NanoPandaCore
 
 final class ServerDisplayTests: XCTestCase {
+    func testMaskedSnippetsPreserveVariableReferences() throws {
+        let local = MCPServer(id: "local", transport: .stdio(
+            command: "node", args: [], env: ["TOKEN": "$SERVICE_TOKEN"]
+        ))
+        let remote = MCPServer(id: "remote", transport: .http(
+            url: "https://example.com/mcp", headers: ["Authorization": "Bearer $SERVICE_TOKEN"], bearerTokenEnvVar: nil
+        ))
+        let adapter = AgentAdapter(.cursor)
+        XCTAssertTrue(try adapter.snippet(for: local.masked()).contains("$SERVICE_TOKEN"))
+        XCTAssertTrue(try adapter.snippet(for: remote.masked()).contains("Bearer $SERVICE_TOKEN"))
+    }
+
     private let token = "ghp_abcdefghijklmnop9a4f"
 
     func testMaskedServerHidesEnvironmentHeadersURLsAndSensitiveOverridesOnly() throws {

@@ -70,4 +70,22 @@ final class SecretMaskTests: XCTestCase {
         XCTAssertEqual(SecretMask.maskedURL("https://example.com/mcp"), "https://example.com/mcp")
         XCTAssertEqual(SecretMask.maskedURL("https://example.com/mcp?token=$TOKEN"), "https://example.com/mcp?token=$TOKEN")
     }
+
+    func testInlineHeaderAndNumericTokenAreMaskedAndAudited() {
+        let args = ["--header=Authorization: Bearer short", "--token=123456", "--pin-token", "42",
+                    "--max-tokens=4096", "--header=Authorization: Bearer $TOKEN",
+                    "--url=https://example.com/mcp?%74oken=secret"]
+        XCTAssertEqual(SecretMask.maskedArguments(args), [
+            "--header=Authorization: Bearer ••••••••", "--token=••••••••", "--pin-token", "••••••••",
+            "--max-tokens=4096", "--header=Authorization: Bearer $TOKEN",
+            "--url=https://example.com/mcp?%74oken=••••••••"
+        ])
+        XCTAssertEqual(SecretMask.literalSecretArgumentLabels(args), ["Authorization", "--token", "--pin-token", "--url"])
+    }
+
+    func testURLMaskingUsesDecodedKeysAndPreservesEncodedReferences() {
+        let url = "https://example.com/mcp?note=%74oken=keep&%74oken=hide&token=%24TOKEN&%74oken=hide#token=keep"
+        XCTAssertEqual(SecretMask.maskedURL(url),
+                       "https://example.com/mcp?note=%74oken=keep&%74oken=••••••••&token=%24TOKEN&%74oken=••••••••#token=keep")
+    }
 }

@@ -72,7 +72,7 @@ struct WorkspaceHeader: View {
             let overview = state.overview(for: server)
             var parts = [server.transport.formatLabel, "全局配置"]
             if let written = state.lastWrite(of: overview) {
-                parts.append(RelativeTime.text(for: written) + "同步")
+                parts.append(RelativeTime.text(for: written) + "写入")
             } else {
                 parts.append(overview.assignedCount == 0 ? "尚未分配工具" : "尚未同步")
             }

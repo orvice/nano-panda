@@ -129,7 +129,7 @@ struct SourceCard: View {
     @State private var copied = false
 
     private var tool: ToolID {
-        selectedTool ?? overview.entries.first { $0.state != .disabled }?.tool ?? ToolID.workspaceOrder[0]
+        selectedTool ?? overview.entries.first(where: \.isEnabled)?.tool ?? ToolID.workspaceOrder[0]
     }
 
     var body: some View {

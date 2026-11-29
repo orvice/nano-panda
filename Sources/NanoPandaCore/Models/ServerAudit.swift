@@ -124,8 +124,7 @@ public struct ServerAudit: Equatable, Sendable {
             }
         }
         let leaksInQuery = (components.queryItems ?? []).contains { item in
-            guard let value = item.value, !value.isEmpty else { return false }
-            return SecretMask.isSensitiveKey(item.name) && !SecretMask.isReference(value)
+            SecretMask.isSensitiveQueryValue(name: item.name, value: item.value)
         }
         if SecretMask.urlHasPassword(url) || leaksInQuery {
             flag("url-credential", .warning, "URL 中含有凭据",

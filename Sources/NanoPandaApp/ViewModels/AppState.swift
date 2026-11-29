@@ -218,7 +218,7 @@ final class AppState {
 
     func overview(for server: MCPServer) -> ServerOverview {
         ServerOverview(server: server, entries: ToolID.workspaceOrder.map {
-            ServerOverview.ToolEntry(tool: $0, state: assignmentState(server, in: $0))
+            ServerOverview.ToolEntry(tool: $0, state: assignmentState(server, in: $0), isEnabled: enabled(server, in: $0))
         })
     }
 

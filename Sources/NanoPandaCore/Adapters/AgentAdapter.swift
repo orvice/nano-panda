@@ -21,6 +21,7 @@ public struct AgentAdapter {
 
     struct Inventory {
         var ids: Set<String> = []
+        var entries: [String: ConfigValue] = [:]
         var servers: [MCPServer] = []
         var issues: [String] = []
     }
@@ -34,7 +35,9 @@ public struct AgentAdapter {
             result.ids = document.serverIDs
             for id in result.ids.sorted() {
                 do {
-                    result.servers.append(try decode(id: id, fields: document.fields(for: id), nestedOpenCode: false))
+                    let fields = try document.fields(for: id)
+                    result.entries[id] = .object(fields)
+                    result.servers.append(try decode(id: id, fields: fields, nestedOpenCode: false))
                 } catch {
                     result.issues.append("\(id)：\(error.localizedDescription)")
                 }
@@ -43,6 +46,7 @@ public struct AgentAdapter {
             let config = try jsonConfig(text)
             for member in config.servers?.members ?? [] {
                 result.ids.insert(member.name)
+                result.entries[member.name] = member.value.value
                 do {
                     guard let fields = member.value.value.object else {
                         throw PandaError.invalid("MCP 条目必须为对象。")
