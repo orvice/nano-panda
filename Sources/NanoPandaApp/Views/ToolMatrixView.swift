@@ -67,7 +67,16 @@ struct ToolMatrixView: View {
         .frame(maxHeight: .infinity)
     }
 
+    /// 表格的最小宽度：名称列加每个工具一列。窗口更宽时表格会撑满，更窄时才出现横向滚动。
+    private var matrixMinimumWidth: CGFloat { 188 + CGFloat(tools.count) * 88 }
+
     private var matrix: some View {
+        GeometryReader { proxy in
+            matrixTable(width: max(proxy.size.width - 48, matrixMinimumWidth))
+        }
+    }
+
+    private func matrixTable(width: CGFloat) -> some View {
         ScrollView([.horizontal, .vertical]) {
             Grid(alignment: .center, horizontalSpacing: 0, verticalSpacing: 0) {
                 GridRow {
@@ -129,8 +138,9 @@ struct ToolMatrixView: View {
                     Divider().overlay(WorkspaceStyle.border).gridCellUnsizedAxes(.horizontal)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-            .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(WorkspaceStyle.border) }
+            .frame(width: width)
+            .clipShape(RoundedRectangle(cornerRadius: Corner.lg))
+            .overlay { RoundedRectangle(cornerRadius: Corner.lg).strokeBorder(WorkspaceStyle.border) }
             .padding(.horizontal, 24)
             .padding(.bottom, 16)
         }

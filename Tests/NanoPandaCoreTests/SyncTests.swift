@@ -34,6 +34,7 @@ final class SyncTests: XCTestCase {
         XCTAssertTrue(preview.diff.contains("@@"))
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), original)
         registry = try engine.apply(plan)
+        XCTAssertEqual(registry.agentWrites[.cursor]?.count, 1)
         XCTAssertEqual(try change(.cursor, in: engine.preview(registry)).status, .synced)
         XCTAssertEqual(try AgentAdapter(.cursor).read(Data(contentsOf: url)).map(\.id).sorted(), ["managed", "unmanaged"])
         let backup = try XCTUnwrap(engine.backups().first)
@@ -43,6 +44,8 @@ final class SyncTests: XCTestCase {
         let restore = try engine.previewRestore(backup)
         XCTAssertTrue(restore.diff.contains("-"))
         registry = try engine.restore(restore)
+        XCTAssertEqual(registry.agentWrites[.cursor]?.count, 2)
+        XCTAssertEqual(try engine.store.load().agentWrites, registry.agentWrites)
         XCTAssertEqual(try Data(contentsOf: url), Data(original.utf8))
         XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int, 0o640)
         XCTAssertEqual(try engine.backups().count, 2)
@@ -154,6 +157,7 @@ final class SyncTests: XCTestCase {
         registry = try engine.apply(preview)
         XCTAssertFalse(engine.preview(registry).canApply)
         XCTAssertEqual(registry.receipts[.cursor]?.managedIDs, ["managed"])
+        XCTAssertTrue(registry.agentWrites.isEmpty)
         XCTAssertTrue(try engine.backups().isEmpty)
     }
 
@@ -218,6 +222,7 @@ final class SyncTests: XCTestCase {
         XCTAssertThrowsError(try engine.apply(plan))
         XCTAssertEqual(try String(contentsOf: claude, encoding: .utf8), "{}")
         XCTAssertEqual(try engine.store.load(), registry)
+        XCTAssertTrue(try engine.store.load().agentWrites.isEmpty)
         XCTAssertEqual(try engine.backups().count, 2)
     }
 

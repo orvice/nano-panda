@@ -21,6 +21,7 @@ public struct AgentAdapter {
 
     struct Inventory {
         var ids: Set<String> = []
+        var entries: [String: ConfigValue] = [:]
         var servers: [MCPServer] = []
         var issues: [String] = []
     }
@@ -34,7 +35,9 @@ public struct AgentAdapter {
             result.ids = document.serverIDs
             for id in result.ids.sorted() {
                 do {
-                    result.servers.append(try decode(id: id, fields: document.fields(for: id), nestedOpenCode: false))
+                    let fields = try document.fields(for: id)
+                    result.entries[id] = .object(fields)
+                    result.servers.append(try decode(id: id, fields: fields, nestedOpenCode: false))
                 } catch {
                     result.issues.append("\(id)：\(error.localizedDescription)")
                 }
@@ -43,6 +46,7 @@ public struct AgentAdapter {
             let config = try jsonConfig(text)
             for member in config.servers?.members ?? [] {
                 result.ids.insert(member.name)
+                result.entries[member.name] = member.value.value
                 do {
                     guard let fields = member.value.value.object else {
                         throw PandaError.invalid("MCP 条目必须为对象。")
@@ -60,6 +64,11 @@ public struct AgentAdapter {
         let result = try inventory(data)
         guard result.issues.isEmpty else { throw PandaError.invalid(result.issues.joined(separator: "\n")) }
         return result.servers
+    }
+
+    /// 把单个 MCP 条目写入一个全新的工具配置文件时得到的文本，供展示和复制。
+    public func snippet(for server: MCPServer) throws -> String {
+        try ConfigEncoding.text(merge(nil, servers: [server], removing: []))
     }
 
     public static func paste(_ text: String, defaultID: String) throws -> [MCPServer] {
@@ -126,7 +135,8 @@ public struct AgentAdapter {
         return Data(output.utf8)
     }
 
-    func warnings(for server: MCPServer) -> [String] {
+    /// 该工具无法完整支持此 MCP 的原因，例如 Claude Desktop 无法启动远程服务。
+    public func warnings(for server: MCPServer) -> [String] {
         var warnings: [String] = []
         if tool == .claudeDesktop && server.transport.isRemote {
             warnings.append("Claude Desktop 的本地配置可能无法启动远程 MCP「\(server.id)」。")

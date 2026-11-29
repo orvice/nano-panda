@@ -97,16 +97,15 @@ struct ServerEditorView: View {
             }
             Divider().overlay(WorkspaceStyle.border)
             HStack(spacing: 10) {
-                if server == nil {
-                    Button("取消") { state.sheet = nil }
-                        .buttonStyle(WorkspaceButton()).keyboardShortcut(.cancelAction)
-                } else {
+                if server != nil {
                     Label("安全合并：仅更新托管的 MCP 配置。", systemImage: "shield")
                         .font(WorkspaceStyle.small)
                         .foregroundStyle(WorkspaceStyle.secondary)
                 }
                 Spacer()
                 if let error { Text(error).font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.red) }
+                Button("取消") { state.sheet = nil }
+                    .buttonStyle(WorkspaceButton()).keyboardShortcut(.cancelAction)
                 Button("保存", action: save)
                     .buttonStyle(WorkspaceButton(kind: .primary))
                     .keyboardShortcut(.defaultAction)
@@ -146,8 +145,6 @@ struct ServerEditorView: View {
                 }
             }
             if let server {
-                Button("粘贴 JSON", systemImage: "doc.on.clipboard", action: state.paste)
-                    .buttonStyle(WorkspaceButton())
                 Button("删除 MCP", systemImage: "trash", role: .destructive) { confirmDelete = true }
                     .labelStyle(.iconOnly)
                     .buttonStyle(WorkspaceButton(kind: .danger))
@@ -361,30 +358,42 @@ struct PasteSheet: View {
     @State private var error: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("从 JSON 粘贴导入").font(.title2.bold())
-            Text("支持 Claude Code 或 Cursor 的 mcpServers 配置和单个 MCP JSON 片段。")
-                .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: Gap.md) {
+            VStack(alignment: .leading, spacing: Gap.xs) {
+                Text("从 JSON 粘贴导入").font(WorkspaceStyle.headline).accessibilityAddTraits(.isHeader)
+                Text("支持 Claude Code 或 Cursor 的 mcpServers 配置和单个 MCP JSON 片段。")
+                    .font(WorkspaceStyle.body).foregroundStyle(WorkspaceStyle.muted)
+            }
             TextEditor(text: $input)
-                .font(.system(.body, design: .monospaced))
-                .border(.quaternary)
+                .font(WorkspaceStyle.mono)
+                .scrollContentBackground(.hidden)
+                .padding(Gap.sm)
+                .background(WorkspaceStyle.inset, in: RoundedRectangle(cornerRadius: Corner.sm))
+                .overlay { RoundedRectangle(cornerRadius: Corner.sm).strokeBorder(WorkspaceStyle.border) }
                 .accessibilityLabel("MCP JSON")
             TextField("单条配置的默认名称", text: $defaultName)
+                .textFieldStyle(.plain).workspaceField()
             Toggle("同名时替换中央配置库中的传输配置", isOn: $replace)
-            if let error { Text(error).foregroundStyle(.red) }
-            HStack {
+                .font(WorkspaceStyle.small)
+            if let error {
+                Label(error, systemImage: "exclamationmark.circle")
+                    .font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.red)
+            }
+            HStack(spacing: Gap.sm) {
                 Spacer()
-                Button("取消") { state.sheet = nil }.keyboardShortcut(.cancelAction)
+                Button("取消") { state.sheet = nil }
+                    .buttonStyle(WorkspaceButton()).keyboardShortcut(.cancelAction)
                 Button("导入") {
                     do {
                         let entries = try AgentAdapter.paste(input, defaultID: defaultName)
                         try state.savePasted(entries, replacingExisting: replace)
                     } catch { self.error = error.localizedDescription }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(WorkspaceButton(kind: .primary))
                 .keyboardShortcut(.defaultAction)
                 .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-        }.padding(20).frame(width: 620, height: 425)
+        }
+        .padding(Gap.xl).frame(width: 620, height: 440)
     }
 }

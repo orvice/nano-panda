@@ -159,13 +159,11 @@ public struct SyncEngine {
                     before: ConfigEncoding.text(before), after: ConfigEncoding.text(after),
                     path: url.path, existed: before != nil, exists: after != nil
                 )
-                let configured = Dictionary(uniqueKeysWithValues: inventory.servers.map { ($0.id, $0) })
-                let changedIDs = Set(removed).union(desired.compactMap { server -> String? in
-                    guard before != after else { return nil }
-                    guard let current = configured[server.id],
-                          current.transport == server.transport, current.enabledTools.contains(tool) else { return server.id }
-                    return nil
-                })
+                var changedIDs = Set(removed)
+                if before != after {
+                    let merged = try adapter.inventory(after)
+                    changedIDs.formUnion(ids.filter { inventory.entries[$0] != merged.entries[$0] })
+                }
                 return ToolChange(
                     tool: tool, path: url, status: status, diff: diff, removedIDs: removed.sorted(),
                     configuredIDs: inventory.ids, changedIDs: changedIDs,
@@ -201,8 +199,7 @@ public struct SyncEngine {
                 return try mutation(tool: change.tool, url: change.path, before: change.before,
                                     after: change.after, registry: plan.registry)
             }
-            try commit(mutations, registry: result, trigger: .sync)
-            return result
+            return try commit(mutations, registry: result, trigger: .sync)
         }
     }
 
@@ -250,8 +247,7 @@ public struct SyncEngine {
                     managedIDs: receipt.managedIDs.union(plan.snapshot.managedIDs)
                 )
             }
-            try commit([change], registry: registry, trigger: .restore)
-            return registry
+            return try commit([change], registry: registry, trigger: .restore)
         }
     }
 
@@ -276,7 +272,7 @@ public struct SyncEngine {
                         managedIDs: receipt?.managedIDs ?? [], afterPermissions: permissions)
     }
 
-    private func commit(_ changes: [Mutation], registry: Registry, trigger: BackupTrigger) throws {
+    private func commit(_ changes: [Mutation], registry: Registry, trigger: BackupTrigger) throws -> Registry {
         if !changes.isEmpty { try saveBackups(changes, trigger: trigger) }
         var applied: [Mutation] = []
         do {
@@ -287,7 +283,10 @@ public struct SyncEngine {
                 try LocalFile.restore(change.after, to: change.url, permissions: change.afterPermissions)
                 applied.append(change)
             }
-            try store.write(registry)
+            var committed = registry
+            committed.recordAgentWrites(changes.map(\.tool), at: Date())
+            try store.write(committed)
+            return committed
         } catch {
             let originalError = error
             var failures: [String] = []
