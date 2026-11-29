@@ -230,7 +230,7 @@ struct SourceCard: View {
     static func abbreviated(_ path: String, home: URL) -> String {
         let prefix = home.standardizedFileURL.path
         guard path == prefix || path.hasPrefix(prefix + "/") else { return path }
-        return "~" + path.dropFirst(prefix.count)
+        return "~" + String(path.dropFirst(prefix.count))
     }
 }
 

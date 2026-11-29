@@ -49,7 +49,7 @@ public enum SecretMask {
         guard !value.isEmpty else { return "" }
         guard value.count >= 16 else { return bullets }
         let prefix = knownPrefixes.first { value.hasPrefix($0) } ?? ""
-        return prefix + bullets + value.suffix(4)
+        return prefix + bullets + String(value.suffix(4))
     }
 
     /// 遮罩 URL 中的密码和敏感查询参数。直接替换原文，避免重新序列化后把圆点转成百分号编码。
