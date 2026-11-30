@@ -40,9 +40,16 @@ struct S3CloudClient: CloudRemoteBackend {
         request.httpMethod = method
         request.httpBody = body
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+        let credentials: (accessKeyID: String, secretAccessKey: String)
+        switch target.authentication {
+        case let .accessKey(accessKeyID, secretAccessKey):
+            credentials = (accessKeyID, secretAccessKey)
+        case .awsProfile:
+            throw PandaError.invalid("AWS profile 认证尚未启用。")
+        }
         return try S3RequestSigner.sign(
-            request, region: target.region, accessKeyID: target.accessKeyID, secretAccessKey: target.secretAccessKey,
-            at: Date()
+            request, region: target.region, accessKeyID: credentials.accessKeyID,
+            secretAccessKey: credentials.secretAccessKey, at: Date()
         )
     }
 

@@ -39,8 +39,14 @@ private struct CloudConfigurationDraft: Equatable {
             region = target.region
             bucket = target.bucket
             objectKey = target.objectKey
-            account = target.accessKeyID
-            secret = target.secretAccessKey
+            switch target.authentication {
+            case let .accessKey(accessKeyID, secretAccessKey):
+                account = accessKeyID
+                secret = secretAccessKey
+            case .awsProfile:
+                account = ""
+                secret = ""
+            }
             addressing = target.pathStyle ? .path : .virtualHosted
             allowHTTP = target.allowHTTP
         case let .webDAV(target):
