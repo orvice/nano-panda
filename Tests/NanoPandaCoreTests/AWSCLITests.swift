@@ -361,16 +361,63 @@ final class AWSCLITests: XCTestCase {
         let fake = try configuredFake()
         try fake.setExportResponse(profile: "static", stdout: Self.staticCredentialsJSON, stderr: "", exitCode: 0)
         let creds = try await fake.exportUsingManual(fake, profile: "static")
-        let texts = [
-            String(describing: creds),
-            String(reflecting: creds),
-            dumpString(creds),
-            AWSCLIError.invalidProfile(profile: "static", detail: "x").localizedDescription,
-            AWSCLIError.exportFailed(profile: "static", detail: "x").localizedDescription
-        ]
-        for text in texts {
+        for text in [String(describing: creds), String(reflecting: creds), dumpString(creds)] {
             for secret in Self.secrets {
                 XCTAssertFalse(text.contains(secret), "leaked \(secret)")
+            }
+        }
+    }
+
+    func testExportFailureWithCredentialsOnStdoutDoesNotLeakSecrets() async throws {
+        let leakAccessKey = "AKIALEAKONSTDOUT001"
+        let leakSecret = "leak-secret-on-stdout-value"
+        let stdout = """
+            {"Version":1,"AccessKeyId":"\(leakAccessKey)","SecretAccessKey":"\(leakSecret)"}
+            """
+        let fake = try configuredFake()
+        try fake.setExportResponse(
+            profile: "leak-stderr",
+            stdout: stdout,
+            stderr: "aws: [ERROR]: boom",
+            exitCode: 255
+        )
+        await XCTAssertThrowsErrorAsync(try await fake.exportUsingManual(fake, profile: "leak-stderr")) { error in
+            guard case .exportFailed(let profile, let detail) = error as? AWSCLIError else {
+                return XCTFail("expected exportFailed")
+            }
+            XCTAssertEqual(profile, "leak-stderr")
+            XCTAssertEqual(detail, "boom")
+            let texts = [
+                error.localizedDescription,
+                String(describing: error),
+                String(reflecting: error)
+            ]
+            for text in texts {
+                XCTAssertFalse(text.contains(leakAccessKey))
+                XCTAssertFalse(text.contains(leakSecret))
+            }
+        }
+    }
+
+    func testMalformedOutputWithSecretsOnStdoutDoesNotLeakSecrets() async throws {
+        let leakAccessKey = "AKIALEAKMALFORMED1"
+        let leakSecret = "leak-malformed-secret-value"
+        let stdout = #"{"Version":2,"AccessKeyId":"\#(leakAccessKey)","SecretAccessKey":"\#(leakSecret)"}"#
+        let fake = try configuredFake()
+        try fake.setExportResponse(profile: "leak-malformed", stdout: stdout, stderr: "", exitCode: 0)
+        await XCTAssertThrowsErrorAsync(try await fake.exportUsingManual(fake, profile: "leak-malformed")) { error in
+            guard case .malformedOutput(let profile) = error as? AWSCLIError else {
+                return XCTFail("expected malformedOutput")
+            }
+            XCTAssertEqual(profile, "leak-malformed")
+            let texts = [
+                error.localizedDescription,
+                String(describing: error),
+                String(reflecting: error)
+            ]
+            for text in texts {
+                XCTAssertFalse(text.contains(leakAccessKey))
+                XCTAssertFalse(text.contains(leakSecret))
             }
         }
     }
