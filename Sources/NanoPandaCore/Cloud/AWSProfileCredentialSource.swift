@@ -39,32 +39,20 @@ actor AWSProfileCredentialSource: S3CredentialProviding {
 
     private func exportSingleFlight() async throws -> AWSCredentials {
         if let inflight {
-            do {
-                return try await inflight.value
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                throw error
-            }
+            return try await inflight.value
         }
         let task = Task<AWSCredentials, Error> { [profile, cliPath] in
             try await self.performExport(profile: profile, cliPath: cliPath)
         }
         inflight = task
         defer { inflight = nil }
-        do {
-            let credentials = try await task.value
-            if Self.isCacheable(credentials, at: Date()) {
-                cached = credentials
-            } else {
-                cached = nil
-            }
-            return credentials
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            throw error
+        let credentials = try await task.value
+        if Self.isCacheable(credentials, at: Date()) {
+            cached = credentials
+        } else {
+            cached = nil
         }
+        return credentials
     }
 
     private func performExport(profile: String, cliPath: String?) async throws -> AWSCredentials {
