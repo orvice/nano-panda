@@ -4,9 +4,16 @@ struct S3CloudClient: CloudRemoteBackend {
     private let endpoint: URLComponents
     private let bucketPath: String?
     private let target: S3CloudTarget
+    private let credentialSource: any S3CredentialProviding
 
     init(target: S3CloudTarget) throws {
         self.target = target
+        switch target.authentication {
+        case let .accessKey(accessKeyID, secretAccessKey):
+            credentialSource = StaticS3CredentialSource(accessKeyID: accessKeyID, secretAccessKey: secretAccessKey)
+        case let .awsProfile(name, cliPath):
+            credentialSource = AWSProfileCredentialSource(profile: name, cliPath: cliPath)
+        }
         var address = try CloudAddress.endpoint(target.endpoint, allowHTTP: target.allowHTTP)
         if target.pathStyle {
             bucketPath = target.bucket
@@ -21,14 +28,14 @@ struct S3CloudClient: CloudRemoteBackend {
         endpoint = address
     }
 
-    func request(_ method: String, key: String?, headers: [String: String], body: Data?) throws -> URLRequest {
-        try request(method, key: key, query: [:], headers: headers, body: body)
+    func request(_ method: String, key: String?, headers: [String: String], body: Data?) async throws -> URLRequest {
+        try await request(method, key: key, query: [:], headers: headers, body: body)
     }
 
     private func request(
         _ method: String, key: String?, query: [String: String],
         headers: [String: String] = [:], body: Data? = nil
-    ) throws -> URLRequest {
+    ) async throws -> URLRequest {
         let path = [bucketPath, key].compactMap { $0 }.joined(separator: "/")
         var address = CloudAddress.append(path.isEmpty ? nil : path, to: endpoint)
         if address.percentEncodedPath.isEmpty { address.percentEncodedPath = "/" }
@@ -40,16 +47,10 @@ struct S3CloudClient: CloudRemoteBackend {
         request.httpMethod = method
         request.httpBody = body
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
-        let credentials: (accessKeyID: String, secretAccessKey: String)
-        switch target.authentication {
-        case let .accessKey(accessKeyID, secretAccessKey):
-            credentials = (accessKeyID, secretAccessKey)
-        case .awsProfile:
-            throw PandaError.invalid("AWS profile 认证尚未启用。")
-        }
+        let credentials = try await credentialSource.credentials()
         return try S3RequestSigner.sign(
             request, region: target.region, accessKeyID: credentials.accessKeyID,
-            secretAccessKey: credentials.secretAccessKey, at: Date()
+            secretAccessKey: credentials.secretAccessKey, sessionToken: credentials.sessionToken, at: Date()
         )
     }
 
@@ -69,7 +70,7 @@ struct S3CloudClient: CloudRemoteBackend {
         repeat {
             var query = ["list-type": "2", "prefix": prefix]
             query["continuation-token"] = cursor
-            let result = try await send(request("GET", key: nil, query: query))
+            let result = try await send(try await request("GET", key: nil, query: query))
             try result.requireSuccess()
             let page = try CloudXML.parse(result.data, expecting: "ListBucketResult")
             for item in page.children(named: "Contents") {
@@ -91,7 +92,7 @@ struct S3CloudClient: CloudRemoteBackend {
     }
 
     func testConnection(send: SendCloudRequest) async throws {
-        let result = try await send(request("HEAD", key: nil, headers: [:], body: nil))
+        let result = try await send(try await request("HEAD", key: nil, headers: [:], body: nil))
         try result.requireSuccess()
     }
 
