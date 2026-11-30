@@ -124,6 +124,26 @@ final class EnvironmentFileAccessTests: XCTestCase {
         XCTAssertEqual(try access.read(path), written)
         try access.replace(path, expected: written, with: absent)
         XCTAssertEqual(try access.read(path), absent)
+
+        let store = RegistryStore(directory: URL(fileURLWithPath: directory).appendingPathComponent("registry"))
+        let engine = SyncEngine(store: store, fileAccess: { _ in access })
+        var registry = Registry()
+        try registry.upsertServer(MCPServer(id: "remote-test", transport: .stdio(command: "test", args: [], env: [:])))
+        registry.profiles[0].serverIDs = ["remote-test"]
+        let remote = MCPEnvironment(name: "Remote test", target: target, enabledTools: [.geminiCLI],
+                                    customPaths: [.geminiCLI: path])
+        registry.environments.append(remote)
+        try store.save(registry, replacing: Registry())
+
+        let preview = try engine.preview(registry, environmentID: remote.id)
+        XCTAssertEqual(preview.tools.first?.path, path)
+        XCTAssertEqual(try access.read(path), absent)
+        XCTAssertEqual(try engine.apply(preview).tools.map(\.status), [.applied])
+        XCTAssertEqual(try AgentAdapter(.geminiCLI).read(access.read(path).data).map(\.id), ["remote-test"])
+        let backup = try XCTUnwrap(engine.backups(environmentID: remote.id).first)
+        let restore = try engine.previewRestore(backup, environmentID: remote.id)
+        XCTAssertEqual(try engine.restore(restore).tools.map(\.status), [.applied])
+        XCTAssertEqual(try access.read(path), absent)
     }
 
     private func controlledSSHVariable(_ value: String?) throws -> String {
