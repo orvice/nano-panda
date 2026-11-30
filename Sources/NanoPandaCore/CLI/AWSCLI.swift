@@ -35,6 +35,7 @@ public struct AWSCLI: Sendable {
     }
 
     public func locate(manualPath: String?) async throws -> Installation {
+        try Task.checkCancellation()
         if let manualPath {
             return try await locateManual(manualPath)
         }
@@ -42,10 +43,12 @@ public struct AWSCLI: Sendable {
     }
 
     public func exportCredentials(profile: String, using installation: Installation) async throws -> AWSCredentials {
-        try await exportCredentials(profile: profile, executable: installation.url)
+        try Task.checkCancellation()
+        return try await exportCredentials(profile: profile, executable: installation.url)
     }
 
     public func exportCredentials(profile: String, manualPath: String?) async throws -> AWSCredentials {
+        try Task.checkCancellation()
         let installation = try await locate(manualPath: manualPath)
         return try await exportCredentials(profile: profile, using: installation)
     }
@@ -55,20 +58,20 @@ public struct AWSCLI: Sendable {
         guard expanded.hasPrefix("/") else {
             throw AWSCLIError.notExecutable(path: manualPath)
         }
-        let url = URL(fileURLWithPath: expanded)
+        let url = URL(fileURLWithPath: expanded).standardizedFileURL
         let resolved = url.resolvingSymlinksInPath()
         let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey])
         guard values?.isRegularFile == true, values?.isDirectory != true,
               FileManager.default.isExecutableFile(atPath: url.path) else {
             throw AWSCLIError.notExecutable(path: manualPath)
         }
-        guard let version = try await probeVersion(executable: resolved) else {
+        guard let version = try await probeVersion(executable: url) else {
             throw AWSCLIError.notExecutable(path: manualPath)
         }
         guard Self.isSupportedVersion(version) else {
             throw AWSCLIError.unsupportedVersion(found: version)
         }
-        return Installation(url: resolved, version: version, source: .manual)
+        return Installation(url: url, version: version, source: .manual)
     }
 
     private func locateAutomatic() async throws -> Installation {
@@ -79,6 +82,7 @@ public struct AWSCLI: Sendable {
 
         var firstFoundVersion: String?
         for match in matches {
+            try Task.checkCancellation()
             guard let version = try await probeVersion(executable: match.url) else { continue }
             if firstFoundVersion == nil { firstFoundVersion = version }
             guard Self.isSupportedVersion(version) else { continue }
@@ -96,17 +100,22 @@ public struct AWSCLI: Sendable {
     }
 
     private func probeVersion(executable: URL) async throws -> String? {
+        try Task.checkCancellation()
         let output = await runProcess(
             executable: executable,
             arguments: ["--version"],
             timeout: versionTimeout,
             appendCommonPath: false
         )
-        guard let output else { return nil }
+        guard let output else {
+            try Task.checkCancellation()
+            return nil
+        }
         return Self.parseVersion(stdout: output.stdout, stderr: output.stderr)
     }
 
     private func exportCredentials(profile: String, executable: URL) async throws -> AWSCredentials {
+        try Task.checkCancellation()
         let argv = ["configure", "export-credentials", "--profile=\(profile)", "--format", "process"]
         let output = await runProcess(
             executable: executable,
@@ -115,6 +124,7 @@ public struct AWSCLI: Sendable {
             appendCommonPath: true
         )
         guard let output else {
+            try Task.checkCancellation()
             throw AWSCLIError.exportFailed(profile: profile, detail: nil)
         }
         if output.exitCode == 0 {
@@ -268,11 +278,9 @@ public struct AWSCLI: Sendable {
         guard parts.count >= 3,
               let major = Int(parts[0]),
               let minor = Int(parts[1]),
-              let patch = Int(parts[2]) else { return false }
+              Int(parts[2]) != nil else { return false }
         guard major == 2 else { return false }
-        if minor > 9 { return true }
-        if minor == 9 { return patch >= 0 }
-        return false
+        return minor >= 9
     }
 
     static func parseISO8601(_ value: String) -> Date? {

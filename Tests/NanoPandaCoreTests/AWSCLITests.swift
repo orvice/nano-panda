@@ -108,6 +108,13 @@ final class AWSCLITests: XCTestCase {
         }
     }
 
+    func testLocateAcceptsV290() async throws {
+        let v29 = try makeVersionedFake("aws-cli/2.9.0")
+        let cli = v29.awsCLI(pathDirectories: [try installLink(v29, in: "bin")])
+        let installation = try await cli.locate(manualPath: nil)
+        XCTAssertEqual(installation.version, "2.9.0")
+    }
+
     func testLocateUnsupportedV28() async throws {
         let old = try makeVersionedFake("aws-cli/2.8.9")
         let cli = old.awsCLI(pathDirectories: [try installLink(old, in: "bin")])
@@ -155,6 +162,19 @@ final class AWSCLITests: XCTestCase {
                 XCTAssertEqual(error as? AWSCLIError, .notExecutable(path: path))
             }
         }
+    }
+
+    func testManualPathKeepsUserSymlinkWithoutResolvingTarget() async throws {
+        let fake = try FakeAWSCLI()
+        let link = root.appendingPathComponent("aws-link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: fake.executable)
+        let cli = fake.awsCLI(pathDirectories: [])
+        let installation = try await cli.locate(manualPath: link.path)
+        XCTAssertEqual(installation.url.standardizedFileURL.path, link.standardizedFileURL.path)
+        XCTAssertEqual(installation.version, "2.40.3")
+        XCTAssertEqual(installation.source, .manual)
+        try fake.setExportResponse(profile: "static", stdout: Self.staticCredentialsJSON, stderr: "", exitCode: 0)
+        _ = try await cli.exportCredentials(profile: "static", using: installation)
     }
 
     func testManualPathExpandsTilde() async throws {
@@ -383,17 +403,82 @@ final class AWSCLITests: XCTestCase {
         try fake.setExportResponse(profile: "hang", stdout: Self.staticCredentialsJSON, stderr: "", exitCode: 0)
         let cli = fake.awsCLI(pathDirectories: [fake.directory])
         let installation = try await cli.locate(manualPath: fake.executable.path)
+        let clock = ContinuousClock()
+        let started = clock.now
         let task = Task {
             try await cli.exportCredentials(profile: "hang", using: installation)
         }
         try await Task.sleep(for: .milliseconds(250))
         task.cancel()
         let result = await task.result
-        if case .success = result {
-            XCTFail("expected cancellation to fail the export")
+        guard case .failure(let error) = result else {
+            return XCTFail("expected cancellation to fail the export")
         }
+        XCTAssertTrue(error is CancellationError)
+        XCTAssertLessThan(clock.now - started, .seconds(5))
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertGreaterThanOrEqual(fake.invocationCount(), 1)
+    }
+
+    func testCancellingAutomaticLocateDuringFirstVersionProbe() async throws {
+        let slow = try FakeAWSCLI()
+        try slow.setSleepOnVersion(seconds: 120)
+        let fast = try FakeAWSCLI()
+        let first = try binDirectory("first")
+        let second = try binDirectory("second")
+        try FileManager.default.createSymbolicLink(at: first.appendingPathComponent("aws"), withDestinationURL: slow.executable)
+        try FileManager.default.createSymbolicLink(at: second.appendingPathComponent("aws"), withDestinationURL: fast.executable)
+        let cli = slow.awsCLI(pathDirectories: [first, second])
+        let clock = ContinuousClock()
+        let started = clock.now
+        let task = Task {
+            try await cli.locate(manualPath: nil)
+        }
+        try await Task.sleep(for: .milliseconds(250))
+        task.cancel()
+        let result = await task.result
+        guard case .failure(let error) = result else {
+            return XCTFail("expected cancellation")
+        }
+        XCTAssertTrue(error is CancellationError)
+        XCTAssertLessThan(clock.now - started, .seconds(5))
+        XCTAssertEqual(fast.invocationCount(), 0)
+    }
+
+    func testCancellingManualLocateDuringVersionProbe() async throws {
+        let fake = try configuredFake()
+        try fake.setSleepOnVersion(seconds: 120)
+        let cli = fake.awsCLI(pathDirectories: [fake.directory])
+        let clock = ContinuousClock()
+        let started = clock.now
+        let task = Task {
+            try await cli.locate(manualPath: fake.executable.path)
+        }
+        try await Task.sleep(for: .milliseconds(250))
+        task.cancel()
+        let result = await task.result
+        guard case .failure(let error) = result else {
+            return XCTFail("expected cancellation")
+        }
+        XCTAssertTrue(error is CancellationError)
+        XCTAssertLessThan(clock.now - started, .seconds(5))
+    }
+
+    func testExportCredentialsThrowsCancellationWhenTaskAlreadyCancelled() async throws {
+        let fake = try configuredFake()
+        try fake.setExportResponse(profile: "static", stdout: Self.staticCredentialsJSON, stderr: "", exitCode: 0)
+        let cli = fake.awsCLI(pathDirectories: [fake.directory])
+        let installation = AWSCLI.Installation(url: fake.executable, version: "2.40.3", source: .manual)
+        let task = Task {
+            try await cli.exportCredentials(profile: "static", using: installation)
+        }
+        task.cancel()
+        let result = await task.result
+        guard case .failure(let error) = result else {
+            return XCTFail("expected cancellation")
+        }
+        XCTAssertTrue(error is CancellationError)
+        XCTAssertEqual(fake.invocationCount(), 0)
     }
 
     // MARK: - Helpers
