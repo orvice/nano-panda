@@ -18,6 +18,11 @@ private struct CloudConfigurationDraft: Equatable {
         case virtualHosted = "Virtual-Hosted"
     }
 
+    enum S3AuthenticationMethod: String, CaseIterable {
+        case accessKey = "手动密钥"
+        case awsProfile = "本机 AWS Profile"
+    }
+
     var provider = Provider.s3
     var protection = Protection.password
     var addressing = Addressing.path
@@ -25,6 +30,9 @@ private struct CloudConfigurationDraft: Equatable {
     var region = "auto"
     var bucket = ""
     var objectKey = "nano-panda.json"
+    var s3Authentication = S3AuthenticationMethod.accessKey
+    var profileName = ""
+    var awsCLIPath = ""
     var account = ""
     var secret = ""
     var credential = ""
@@ -41,9 +49,15 @@ private struct CloudConfigurationDraft: Equatable {
             objectKey = target.objectKey
             switch target.authentication {
             case let .accessKey(accessKeyID, secretAccessKey):
+                s3Authentication = .accessKey
                 account = accessKeyID
                 secret = secretAccessKey
-            case .awsProfile:
+                profileName = ""
+                awsCLIPath = ""
+            case let .awsProfile(name, cliPath):
+                s3Authentication = .awsProfile
+                profileName = name
+                awsCLIPath = cliPath ?? ""
                 account = ""
                 secret = ""
             }
@@ -74,9 +88,18 @@ private struct CloudConfigurationDraft: Equatable {
         let target: CloudTarget
         switch provider {
         case .s3:
+            let authentication: S3Authentication
+            switch s3Authentication {
+            case .accessKey:
+                authentication = .accessKey(accessKeyID: account, secretAccessKey: secret)
+            case .awsProfile:
+                let name = profileName.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cliPath = awsCLIPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                authentication = .awsProfile(name: name, cliPath: cliPath.isEmpty ? nil : cliPath)
+            }
             target = .s3(S3CloudTarget(
                 endpoint: endpoint, region: region, bucket: bucket, objectKey: objectKey,
-                accessKeyID: account, secretAccessKey: secret, pathStyle: addressing == .path, allowHTTP: allowHTTP
+                authentication: authentication, pathStyle: addressing == .path, allowHTTP: allowHTTP
             ))
         case .webDAV:
             target = .webDAV(WebDAVCloudTarget(
@@ -254,8 +277,33 @@ struct CloudSyncView: View {
                 }
             }
             field(draft.provider == .s3 ? "Object Key" : "远端文件名", text: $draft.objectKey)
-            field(draft.provider == .s3 ? "Access Key ID" : "用户名", text: $draft.account)
-            field(draft.provider == .s3 ? "Secret Access Key" : "密码", text: $draft.secret, secure: true)
+            if draft.provider == .s3 {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("认证方式").font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.secondary)
+                    WorkspaceSegments(
+                        options: CloudConfigurationDraft.S3AuthenticationMethod.allCases,
+                        selection: $draft.s3Authentication,
+                        equalWidth: true
+                    ) { $0.rawValue }
+                    .accessibilityLabel("S3 认证方式")
+                }
+            }
+            if draft.provider == .s3, draft.s3Authentication == .accessKey {
+                field("Access Key ID", text: $draft.account)
+                field("Secret Access Key", text: $draft.secret, secure: true)
+            } else if draft.provider == .s3 {
+                field("Profile 名称", text: $draft.profileName, prompt: "default")
+                    .accessibilityLabel("AWS Profile 名称")
+                CloudSyncAWSCLIBlock(manualCLIPath: $draft.awsCLIPath)
+                Text(
+                    "AWS CLI 仅提供凭证。Endpoint、Region、Bucket、Object Key 与寻址方式仍在此处配置。"
+                        + "凭证在每次连接时由 aws configure export-credentials 导出，只在内存中使用，不写入配置。"
+                )
+                .font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.secondary)
+            } else {
+                field("用户名", text: $draft.account)
+                field("密码", text: $draft.secret, secure: true)
+            }
             if draft.provider == .s3 {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("寻址模式").font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.secondary)
@@ -287,10 +335,28 @@ struct CloudSyncView: View {
             case let .failed(message): CloudErrorLabel(message: message)
             case nil: if cloud.operation == .testing { CloudProgressLabel(title: "正在测试连接") }
             }
+            if cloud.operation == .configuring {
+                CloudProgressLabel(title: showsManualToProfileSaveNotice ? "正在测试并保存" : "正在保存")
+            }
+            if showsManualToProfileSaveNotice {
+                Text(
+                    "保存时会先用该 profile 测试连接。测试成功后才保存，并删除已保存的 Access Key ID 和 Secret Access Key；测试失败则保留原配置。"
+                )
+                .font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.secondary)
+            }
             if let error = cloud.configurationError { CloudErrorLabel(message: error) }
         }
         .workspaceCard()
         .disabled(cloud.isWorking)
+    }
+
+    private var showsManualToProfileSaveNotice: Bool {
+        guard let saved = cloud.configuration, draft.provider == .s3, draft.s3Authentication == .awsProfile else {
+            return false
+        }
+        guard case let .s3(target) = saved.target else { return false }
+        if case .accessKey = target.authentication { return true }
+        return false
     }
 
     private var testedConnectionLocation: String {
@@ -335,7 +401,12 @@ struct CloudSyncView: View {
                 }
                 if let keyError { CloudErrorLabel(message: keyError) }
             }
-            Label("认证与加密凭据仅保存在本机私有文件中，权限为 0600。", systemImage: "lock.shield")
+            Label(
+                draft.provider == .s3 && draft.s3Authentication == .awsProfile
+                    ? "S3 凭据由 AWS CLI 在每次连接时导出，只在内存中使用。加密凭据仅保存在本机私有文件中，权限为 0600。"
+                    : "认证与加密凭据仅保存在本机私有文件中，权限为 0600。",
+                systemImage: "lock.shield"
+            )
                 .font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.secondary)
                 .padding(8).frame(maxWidth: .infinity, alignment: .leading)
                 .background(WorkspaceStyle.inset, in: RoundedRectangle(cornerRadius: 6))
@@ -457,7 +528,11 @@ struct CloudSyncView: View {
 
     private func providerName(_ target: CloudTarget) -> String {
         switch target {
-        case .s3: return "S3 兼容服务"
+        case let .s3(s3):
+            switch s3.authentication {
+            case .accessKey: return "S3 兼容服务"
+            case .awsProfile: return "S3 兼容服务 · AWS Profile"
+            }
         case .webDAV: return "WebDAV"
         }
     }
