@@ -1,14 +1,17 @@
+import Darwin
 import Foundation
 
 public protocol EnvironmentFileAccess: Sendable {
     func connectionIdentity() throws -> String?
     func resolvePath(_ path: String, for tool: ToolID) throws -> String
+    func collisionIdentity(_ path: String) -> String
     func read(_ path: String) throws -> EnvironmentFileSnapshot
     func replace(_ path: String, expected: EnvironmentFileSnapshot, with snapshot: EnvironmentFileSnapshot) throws
 }
 
 public extension EnvironmentFileAccess {
     func connectionIdentity() throws -> String? { nil }
+    func collisionIdentity(_ path: String) -> String { path }
 }
 
 public struct EnvironmentFileSnapshot: Codable, Equatable, Sendable {
@@ -78,11 +81,38 @@ public struct SystemEnvironmentFileAccess: EnvironmentFileAccess {
             let configured = path.isEmpty ? tool.relativePath : path
             let expanded = configured.hasPrefix("~/") ? String(configured.dropFirst(2)) : configured
             let url = expanded.hasPrefix("/") ? URL(fileURLWithPath: expanded) : home.appendingPathComponent(expanded)
-            let resolved = url.standardizedFileURL.resolvingSymlinksInPath()
-            return resolved.path
+            return try Self.canonicalLocalPath(url)
         case let .ssh(destination):
             return try remotePath(destination, path: path, tool: tool)
         }
+    }
+
+    public func collisionIdentity(_ path: String) -> String {
+        guard case .local = target else { return path }
+        var location = URL(fileURLWithPath: path)
+        while true {
+            if let values = try? location.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]),
+               let sensitive = values.volumeSupportsCaseSensitiveNames {
+                return sensitive ? path : path.lowercased().precomposedStringWithCanonicalMapping
+            }
+            guard location.path != "/" else { return path }
+            location.deleteLastPathComponent()
+        }
+    }
+
+    static func canonicalLocalPath(_ url: URL) throws -> String {
+        let url = url.standardizedFileURL
+        if let resolved = realpath(url.path, nil) {
+            defer { free(resolved) }
+            return String(cString: resolved)
+        }
+        guard errno == ENOENT else { throw LocalFile.posixError(url.path) }
+        var attributes = stat()
+        if lstat(url.path, &attributes) == 0 {
+            throw PandaError.invalid("无法解析配置路径：\(url.path)")
+        }
+        let parent = try canonicalLocalPath(url.deletingLastPathComponent())
+        return URL(fileURLWithPath: parent).appendingPathComponent(url.lastPathComponent).path
     }
 
     public func read(_ path: String) throws -> EnvironmentFileSnapshot {
@@ -112,7 +142,7 @@ public struct SystemEnvironmentFileAccess: EnvironmentFileAccess {
         switch target {
         case .local:
             let url = URL(fileURLWithPath: path)
-            guard url.standardizedFileURL.resolvingSymlinksInPath().path == path,
+            guard try Self.canonicalLocalPath(url) == path,
                   try read(path) == expected else {
                 throw PandaError.stale("配置已更改，请重新预览。")
             }

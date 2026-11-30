@@ -3,13 +3,31 @@ import XCTest
 @testable import NanoPandaCore
 
 final class EnvironmentFileAccessTests: XCTestCase {
+    func testLocalPathResolvesAliasesBeforeFileCreation() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = home.appendingPathComponent("configured")
+        let link = home.appendingPathComponent("alias")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: directory)
+
+        let access = SystemEnvironmentFileAccess(target: .local, home: home)
+        let path = try access.resolvePath("~/configured/absent/config.json", for: .codex)
+        XCTAssertEqual(try access.resolvePath("~/alias/absent/config.json", for: .codex), path)
+        if try directory.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames == false {
+            let capitalized = try access.resolvePath("~/configured/ABSENT/CONFIG.JSON", for: .codex)
+            XCTAssertEqual(access.collisionIdentity(capitalized), access.collisionIdentity(path))
+        }
+    }
+
     func testRemotePathsAndAtomicSnapshotReplacements() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let home = root.appendingPathComponent("remote")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
 
-        let processEnvironment = ["HOME": home.resolvingSymlinksInPath().path, "PATH": "/usr/bin:/bin"]
+        let homePath = try SystemEnvironmentFileAccess.canonicalLocalPath(home)
+        let processEnvironment = ["HOME": homePath, "PATH": "/usr/bin:/bin"]
         let access = SystemEnvironmentFileAccess(target: .ssh("nas")) { _, command, input in
             try EnvironmentCommand.run(
                 executable: "/bin/sh", arguments: ["-c", command], input: input,
@@ -19,8 +37,8 @@ final class EnvironmentFileAccessTests: XCTestCase {
 
         XCTAssertNoThrow(try access.testConnection())
         let path = try access.resolvePath("~/with 'quotes'/config.json", for: .codex)
-        XCTAssertEqual(path, home.resolvingSymlinksInPath().path + "/with 'quotes'/config.json")
-        XCTAssertEqual(try access.resolvePath("", for: .codex), home.resolvingSymlinksInPath().path + "/.codex/config.toml")
+        XCTAssertEqual(path, homePath + "/with 'quotes'/config.json")
+        XCTAssertEqual(try access.resolvePath("", for: .codex), homePath + "/.codex/config.toml")
 
         let missing = EnvironmentFileSnapshot(data: nil)
         let original = EnvironmentFileSnapshot(data: Data([0, 10, 255]), permissions: 0o640)
@@ -68,9 +86,9 @@ final class EnvironmentFileAccessTests: XCTestCase {
 
     func testSystemSSHAgainstControlledHost() throws {
         let environment = ProcessInfo.processInfo.environment
-        let config = try XCTUnwrapOrSkip(environment["NANOPANDA_TEST_SSH_CONFIG"])
-        let directory = try XCTUnwrapOrSkip(environment["NANOPANDA_TEST_SSH_DIRECTORY"])
-        let home = try XCTUnwrapOrSkip(environment["NANOPANDA_TEST_SSH_HOME"])
+        let config = try controlledSSHVariable(environment["NANOPANDA_TEST_SSH_CONFIG"])
+        let directory = try controlledSSHVariable(environment["NANOPANDA_TEST_SSH_DIRECTORY"])
+        let home = try controlledSSHVariable(environment["NANOPANDA_TEST_SSH_HOME"])
 
         let target = EnvironmentTarget.ssh("nanopanda-test")
         let rejected = SystemEnvironmentFileAccess(target: target) { destination, command, input in
@@ -82,7 +100,13 @@ final class EnvironmentFileAccessTests: XCTestCase {
             )
         }
         XCTAssertThrowsError(try rejected.testConnection())
-        let access = SystemEnvironmentFileAccess(target: target) { destination, command, input in
+        let access = SystemEnvironmentFileAccess(target: target, sshConfiguration: { destination in
+            try EnvironmentCommand.run(
+                executable: "/usr/bin/ssh",
+                arguments: ["-F", config, "-G"] + SystemEnvironmentFileAccess.sshArguments(destination, command: "true"),
+                input: nil
+            )
+        }) { destination, command, input in
             try EnvironmentCommand.run(
                 executable: "/usr/bin/ssh",
                 arguments: ["-F", config] + SystemEnvironmentFileAccess.sshArguments(destination, command: command),
@@ -90,6 +114,7 @@ final class EnvironmentFileAccessTests: XCTestCase {
             )
         }
         try access.testConnection()
+        XCTAssertNotNil(try access.connectionIdentity())
         XCTAssertEqual(try access.resolvePath("", for: .geminiCLI), home + "/.gemini/settings.json")
         let path = try access.resolvePath(directory + "/custom config.json", for: .geminiCLI)
         let absent = EnvironmentFileSnapshot(data: nil)
@@ -101,7 +126,7 @@ final class EnvironmentFileAccessTests: XCTestCase {
         XCTAssertEqual(try access.read(path), absent)
     }
 
-    private func XCTUnwrapOrSkip(_ value: String?) throws -> String {
+    private func controlledSSHVariable(_ value: String?) throws -> String {
         guard let value else {
             throw XCTSkip("Set NANOPANDA_TEST_SSH_CONFIG, NANOPANDA_TEST_SSH_DIRECTORY, and NANOPANDA_TEST_SSH_HOME for a controlled SSH host.")
         }
