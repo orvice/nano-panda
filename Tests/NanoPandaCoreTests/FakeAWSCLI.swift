@@ -61,6 +61,10 @@ final class FakeAWSCLI {
         try String(seconds).write(to: stateURL.appendingPathComponent("sleep.txt"), atomically: true, encoding: .utf8)
     }
 
+    func setSleepOnVersion(seconds: Int) throws {
+        try String(seconds).write(to: stateURL.appendingPathComponent("sleep-version.txt"), atomically: true, encoding: .utf8)
+    }
+
     func clearSleepOnExport() throws {
         try? FileManager.default.removeItem(at: stateURL.appendingPathComponent("sleep.txt"))
     }
@@ -135,6 +139,9 @@ final class FakeAWSCLI {
         } > "$INV.env" 2>/dev/null || true
 
         if [ "$1" = "--version" ]; then
+          if [ -f "$STATE/sleep-version.txt" ]; then
+            /bin/sleep "$(cat "$STATE/sleep-version.txt")"
+          fi
           cat "$STATE/version.txt"
           exit 0
         fi
