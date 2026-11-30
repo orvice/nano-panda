@@ -278,11 +278,9 @@ public struct AWSCLI: Sendable {
         guard parts.count >= 3,
               let major = Int(parts[0]),
               let minor = Int(parts[1]),
-              let patch = Int(parts[2]) else { return false }
+              Int(parts[2]) != nil else { return false }
         guard major == 2 else { return false }
-        if minor > 9 { return true }
-        if minor == 9 { return patch >= 0 }
-        return false
+        return minor >= 9
     }
 
     static func parseISO8601(_ value: String) -> Date? {

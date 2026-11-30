@@ -108,6 +108,13 @@ final class AWSCLITests: XCTestCase {
         }
     }
 
+    func testLocateAcceptsV290() async throws {
+        let v29 = try makeVersionedFake("aws-cli/2.9.0")
+        let cli = v29.awsCLI(pathDirectories: [try installLink(v29, in: "bin")])
+        let installation = try await cli.locate(manualPath: nil)
+        XCTAssertEqual(installation.version, "2.9.0")
+    }
+
     func testLocateUnsupportedV28() async throws {
         let old = try makeVersionedFake("aws-cli/2.8.9")
         let cli = old.awsCLI(pathDirectories: [try installLink(old, in: "bin")])
