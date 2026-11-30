@@ -22,25 +22,32 @@ public enum AWSCLIError: LocalizedError, Equatable, Sendable {
         case .profileNotFound(let profile):
             return "未找到 AWS profile「\(profile)」。请在终端检查 ~/.aws/config 中的 profile 名称。"
         case .invalidProfile(let profile, let detail):
-            var message =
-                "AWS profile「\(profile)」无法提供有效凭证。请在终端运行 aws sts get-caller-identity --profile \(profile) 检查配置。"
-            if let detail, !detail.isEmpty {
-                message += " " + detail
-            }
-            return message
+            return Self.profileGuidanceMessage(
+                profile: profile,
+                prefix: "AWS profile「\(profile)」无法提供有效凭证。",
+                detail: detail
+            )
         case .ssoLoginRequired(let profile):
             return "AWS SSO 会话未登录或已过期。请在终端运行 aws sso login --profile \(profile)，然后重试。"
         case .exportFailed(let profile, let detail):
-            var message =
-                "无法从 AWS profile「\(profile)」导出凭证。请在终端运行 aws sts get-caller-identity --profile \(profile) 检查配置。"
-            if let detail, !detail.isEmpty {
-                message += " " + detail
-            }
-            return message
+            return Self.profileGuidanceMessage(
+                profile: profile,
+                prefix: "无法从 AWS profile「\(profile)」导出凭证。",
+                detail: detail
+            )
         case .malformedOutput(let profile):
             return "AWS CLI 为 profile「\(profile)」返回了无效的凭证数据。请检查 profile 配置或更换 CLI 版本。"
         case .credentialsExpired(let profile):
             return "AWS profile「\(profile)」的临时凭证已过期。请刷新凭证后重试。"
         }
+    }
+
+    private static func profileGuidanceMessage(profile: String, prefix: String, detail: String?) -> String {
+        var message =
+            prefix + "请在终端运行 aws sts get-caller-identity --profile \(profile) 检查配置。"
+        if let detail, !detail.isEmpty {
+            message += " " + detail
+        }
+        return message
     }
 }
