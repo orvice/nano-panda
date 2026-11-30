@@ -7,7 +7,7 @@ public enum SyncMode: String, CaseIterable, Identifiable {
     public var title: String { self == .managed ? "仅同步托管条目" : "完全同步" }
 }
 
-public enum SyncStatus: String {
+public enum SyncStatus: String, Sendable {
     case synced = "已同步"
     case pending = "待同步"
     case drift = "外部有修改"
@@ -53,11 +53,11 @@ public struct SyncPlan {
     fileprivate let expectedRegistry: Registry
 }
 
-public enum BackupTrigger: String, Codable {
+public enum BackupTrigger: String, Codable, Sendable {
     case sync, restore
 }
 
-public struct BackupSnapshot: Codable, Identifiable {
+public struct BackupSnapshot: Codable, Identifiable, Sendable {
     public let id: UUID
     public let createdAt: Date
     public let tool: ToolID
@@ -66,8 +66,13 @@ public struct BackupSnapshot: Codable, Identifiable {
     public let trigger: BackupTrigger?
     fileprivate let batch: String
     fileprivate let digest: String?
-    fileprivate let permissions: Int?
+    let permissions: Int?
     fileprivate let managedIDs: Set<String>
+    public let environmentID: UUID?
+    public let target: EnvironmentTarget?
+    let connectionID: String?
+    let collisionPath: String?
+    let environmentReceipt: EnvironmentReceipt?
 }
 
 public struct RestorePlan {
@@ -79,22 +84,31 @@ public struct RestorePlan {
 }
 
 public struct SyncEngine {
+    public typealias FileAccessFactory = @Sendable (EnvironmentTarget) throws -> any EnvironmentFileAccess
+
     public let store: RegistryStore
     public let home: URL
+    let fileAccess: FileAccessFactory
     private let environment: [String: String]
 
     public init(
         store: RegistryStore = RegistryStore(),
         home: URL = FileManager.default.homeDirectoryForCurrentUser,
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        fileAccess: FileAccessFactory? = nil
     ) {
         self.store = store
         self.home = home
         self.environment = environment
+        self.fileAccess = fileAccess ?? { SystemEnvironmentFileAccess(target: $0, home: home) }
     }
 
     public func path(for tool: ToolID, in registry: Registry) -> URL {
-        if let override = registry.customPaths[tool], !override.isEmpty {
+        localPath(for: tool, customPaths: registry.customPaths)
+    }
+
+    func localPath(for tool: ToolID, customPaths: [ToolID: String]) -> URL {
+        if let override = customPaths[tool], !override.isEmpty {
             let path = override.hasPrefix("~/") ? home.appendingPathComponent(String(override.dropFirst(2))).path : override
             return URL(fileURLWithPath: path, isDirectory: false, relativeTo: home).standardizedFileURL
         }
@@ -204,6 +218,10 @@ public struct SyncEngine {
     }
 
     public func backups() throws -> [BackupSnapshot] {
+        try allBackups().filter { $0.environmentID == nil }
+    }
+
+    func allBackups() throws -> [BackupSnapshot] {
         let root = store.directory.appendingPathComponent("backups", isDirectory: true)
         guard FileManager.default.fileExists(atPath: root.path) else { return [] }
         return try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
@@ -255,7 +273,7 @@ public struct SyncEngine {
         data.map { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() }
     }
 
-    private struct Mutation {
+    struct Mutation {
         let tool: ToolID
         let url: URL
         let before: Data?
@@ -263,6 +281,8 @@ public struct SyncEngine {
         let beforePermissions: Int?
         let managedIDs: Set<String>
         var afterPermissions: Int?
+        var environmentIdentity: EnvironmentFileIdentity?
+        var environmentReceipt: EnvironmentReceipt?
     }
 
     private func mutation(tool: ToolID, url: URL, before: Data?, after: Data?, registry: Registry) throws -> Mutation {
@@ -325,6 +345,9 @@ public struct SyncEngine {
     }
 
     private func restoreTarget(_ snapshot: BackupSnapshot) throws -> URL {
+        guard snapshot.environmentID == nil else {
+            throw PandaError.invalid("请从所属环境恢复此备份。")
+        }
         let url = URL(fileURLWithPath: snapshot.originalPath)
         let resolved = url.standardizedFileURL.resolvingSymlinksInPath()
         guard url.path == resolved.path else { throw PandaError.stale("备份的原配置路径已重定向。") }
@@ -332,7 +355,7 @@ public struct SyncEngine {
         return resolved
     }
 
-    private func snapshotContents(_ snapshot: BackupSnapshot) throws -> Data? {
+    func snapshotContents(_ snapshot: BackupSnapshot) throws -> Data? {
         guard snapshot.existed else { return nil }
         let url = store.directory.appendingPathComponent("backups").appendingPathComponent(snapshot.batch)
             .appendingPathComponent(snapshot.tool.rawValue).appendingPathComponent("config")
@@ -342,12 +365,12 @@ public struct SyncEngine {
         return contents
     }
 
-    private func restoreText(_ data: Data?) -> String {
+    func restoreText(_ data: Data?) -> String {
         guard let data else { return "" }
         return String(data: data, encoding: .utf8) ?? "［非 UTF-8 数据，\(data.count) 字节］\n"
     }
 
-    private func saveBackups(_ changes: [Mutation], trigger: BackupTrigger) throws {
+    func saveBackups(_ changes: [Mutation], trigger: BackupTrigger) throws {
         let now = Date()
         let formatter = ISO8601DateFormatter()
         let batch = formatter.string(from: now).replacingOccurrences(of: ":", with: "-") + "-" + UUID().uuidString
@@ -363,9 +386,13 @@ public struct SyncEngine {
                 try LocalFile.write(contents, to: directory.appendingPathComponent("config"), permissions: 0o600)
             }
             snapshots.append(BackupSnapshot(
-                id: UUID(), createdAt: now, tool: change.tool, originalPath: change.url.path,
+                id: UUID(), createdAt: now, tool: change.tool, originalPath: change.environmentIdentity?.path ?? change.url.path,
                 existed: change.before != nil, trigger: trigger, batch: batch, digest: Self.digest(change.before),
-                permissions: change.beforePermissions, managedIDs: change.managedIDs
+                permissions: change.beforePermissions, managedIDs: change.managedIDs,
+                environmentID: change.environmentIdentity?.environmentID,
+                target: change.environmentIdentity?.target, connectionID: change.environmentIdentity?.connectionID,
+                collisionPath: change.environmentIdentity?.collisionPath,
+                environmentReceipt: change.environmentReceipt
             ))
         }
         let data = Data(try ConfigEncoding.json(snapshots, pretty: true).utf8)
