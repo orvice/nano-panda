@@ -33,7 +33,6 @@ struct ServerEditorView: View {
     @State private var bearer = ""
     @State private var notes: String
     @State private var tags: String
-    @State private var tools: Set<ToolID>
     @State private var error: String?
     @State private var confirmDelete = false
     @State private var revealed: Set<UUID> = []
@@ -44,7 +43,6 @@ struct ServerEditorView: View {
         _name = State(initialValue: server?.id ?? "")
         _notes = State(initialValue: server?.notes ?? "")
         _tags = State(initialValue: server?.tags.joined(separator: ", ") ?? "")
-        _tools = State(initialValue: server?.enabledTools ?? [])
         switch server?.transport {
         case let .stdio(program, args, env):
             _command = State(initialValue: program)
@@ -69,7 +67,6 @@ struct ServerEditorView: View {
                 VStack(alignment: .leading, spacing: 24) {
                     editorHeader
                     Divider().overlay(WorkspaceStyle.border)
-                    toolCard
                     connectionCard
                     if kind == .stdio {
                         valuesCard("环境变量", entries: $environment, add: "添加变量")
@@ -97,11 +94,6 @@ struct ServerEditorView: View {
             }
             Divider().overlay(WorkspaceStyle.border)
             HStack(spacing: 10) {
-                if server != nil {
-                    Label("安全合并：仅更新托管的 MCP 配置。", systemImage: "shield")
-                        .font(WorkspaceStyle.small)
-                        .foregroundStyle(WorkspaceStyle.secondary)
-                }
                 Spacer()
                 if let error { Text(error).font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.red) }
                 Button("取消") { state.sheet = nil }
@@ -152,58 +144,12 @@ struct ServerEditorView: View {
                     .confirmationDialog("删除「\(server.id)」？", isPresented: $confirmDelete, titleVisibility: .visible) {
                         Button("删除 MCP", role: .destructive) { state.delete(server.id) }
                     } message: {
-                        Text("已托管的工具配置将在下一次确认同步时移除。")
+                        Text("将从目录和引用它的 Profile 中移除。各环境的文件变更可在下次应用前预览。")
                     }
             }
         }
     }
 
-    private var toolCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("启用的 Agent 工具").font(WorkspaceStyle.title).accessibilityAddTraits(.isHeader)
-                Spacer()
-                Text("\(tools.count) / \(ToolID.allCases.count) 已启用")
-                    .font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.muted)
-                    .monospacedDigit()
-            }
-            ViewThatFits(in: .horizontal) {
-                toolChips(columns: 4).frame(minWidth: 490)
-                toolChips(columns: 2)
-            }
-            if kind != .stdio && tools.contains(.claudeDesktop) {
-                Label("Claude Desktop 的本地配置可能无法启动远程 MCP。", systemImage: "exclamationmark.triangle")
-                    .font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.amberInk)
-            }
-        }
-        .workspaceCard()
-    }
-
-    private func toolChips(columns: Int) -> some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 8) {
-            ForEach(ToolID.workspaceOrder) { tool in
-                let active = tools.contains(tool)
-                Button {
-                    if active { tools.remove(tool) } else { tools.insert(tool) }
-                } label: {
-                    HStack(spacing: 5) {
-                        Text(tool.title).font(.system(size: 12, weight: .medium)).lineLimit(1)
-                        Spacer(minLength: 0)
-                        Image(systemName: active ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(active ? WorkspaceStyle.greenInk : WorkspaceStyle.muted)
-                            .accessibilityHidden(true)
-                    }
-                    .foregroundStyle(active ? WorkspaceStyle.greenInk : WorkspaceStyle.secondary)
-                    .padding(.horizontal, 9).frame(height: 34)
-                    .background(active ? WorkspaceStyle.greenTint : WorkspaceStyle.inset, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(active ? WorkspaceStyle.green.opacity(0.32) : WorkspaceStyle.border) }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(active ? .isSelected : [])
-            }
-        }
-    }
 
     private var connectionCard: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -322,7 +268,7 @@ struct ServerEditorView: View {
                 transport = .sse(url: url, headers: try map(headers))
             }
             let entry = MCPServer(
-                id: name.trimmingCharacters(in: .whitespacesAndNewlines), transport: transport, enabledTools: tools,
+                id: name.trimmingCharacters(in: .whitespacesAndNewlines), transport: transport,
                 notes: notes.isEmpty ? nil : notes,
                 tags: tags.split(whereSeparator: { $0 == "," || $0 == "，" })
                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty },

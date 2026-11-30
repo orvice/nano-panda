@@ -19,7 +19,7 @@ struct CloudConflictSheet: View {
                         .padding(.horizontal, 7).padding(.vertical, 4)
                         .background(WorkspaceStyle.amberTint, in: Capsule())
                 }
-                Text("这些 MCP 条目在本地与远端均发生了变更。请选择每项应保留的版本。")
+                Text("这些 MCP 条目或 Profile 在本地与远端均发生了变更。请选择每项应保留的版本。")
                     .foregroundStyle(WorkspaceStyle.secondary)
                 HStack(spacing: 8) {
                     Text("批量选择").font(WorkspaceStyle.title)
@@ -43,7 +43,7 @@ struct CloudConflictSheet: View {
             Divider().overlay(WorkspaceStyle.border)
             VStack(alignment: .leading, spacing: 8) {
                 if let error = selectionError ?? cloud.syncError { CloudErrorLabel(message: error) }
-                Label("应用后只更新中央配置库。要写入本机 Agent，请使用「同步变更」。",
+                Label("应用后会更新目录和 Profiles。要写入 Agent 文件，请在对应环境中预览并应用。",
                       systemImage: "info.circle")
                     .font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.secondary)
                 HStack {
@@ -67,15 +67,22 @@ struct CloudConflictSheet: View {
     private func conflictCard(_ conflict: CloudConflict) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Text(conflict.id).font(WorkspaceStyle.title).textSelection(.enabled)
-                if let server = conflict.local ?? conflict.remote { FormatBadge(label: server.transport.formatLabel) }
+                Text(conflict.name).font(WorkspaceStyle.title).textSelection(.enabled)
+                if conflict.profileID != nil {
+                    FormatBadge(label: "Profile")
+                } else if let server = conflict.local ?? conflict.remote {
+                    FormatBadge(label: server.transport.formatLabel)
+                }
                 Spacer()
                 Text(conflictLabel(conflict)).font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.amberInk)
             }
-            CloudEntryComparison(
-                left: conflict.local, right: conflict.remote,
-                leftTitle: "本地版本", rightTitle: "远端版本"
-            )
+            if conflict.profileID != nil {
+                CloudProfileComparison(left: conflict.localProfile, right: conflict.remoteProfile,
+                                       leftTitle: "本地版本", rightTitle: "远端版本")
+            } else {
+                CloudEntryComparison(left: conflict.local, right: conflict.remote,
+                                     leftTitle: "本地版本", rightTitle: "远端版本")
+            }
             HStack {
                 Text("保留版本").font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.secondary)
                 Spacer()
@@ -83,19 +90,19 @@ struct CloudConflictSheet: View {
                     get: { choices[conflict.id] },
                     set: { choices[conflict.id] = $0 }
                 )) { (option: CloudConflictChoice?) in
-                    option == .local ? (conflict.local == nil ? "保留本地删除" : "保留本地") :
-                        (conflict.remote == nil ? "采用远端删除" : "采用远端")
+                    option == .local ? (conflict.local == nil && conflict.localProfile == nil ? "保留本地删除" : "保留本地") :
+                        (conflict.remote == nil && conflict.remoteProfile == nil ? "采用远端删除" : "采用远端")
                 }
-                .accessibilityLabel("为 \(conflict.id) 选择版本")
+                .accessibilityLabel("为 \(conflict.name) 选择版本")
             }
         }
         .workspaceCard()
     }
 
     private func conflictLabel(_ conflict: CloudConflict) -> String {
-        if conflict.local == nil { return "本地已删除" }
-        if conflict.remote == nil { return "远端已删除" }
-        return conflict.base == nil ? "新增同名条目" : "双方均有修改"
+        if conflict.local == nil && conflict.localProfile == nil { return "本地已删除" }
+        if conflict.remote == nil && conflict.remoteProfile == nil { return "远端已删除" }
+        return conflict.base == nil && conflict.baseProfile == nil ? "双方均有新增" : "双方均有修改"
     }
 
     private func chooseAll(_ choice: CloudConflictChoice) {
@@ -137,16 +144,20 @@ struct CloudSnapshotRestoreSheet: View {
         self.state = state
         self.preview = preview
         _selected = State(initialValue: Set(preview.changes.filter {
-            $0.target != nil && $0.kind != .unchanged
+            ($0.target != nil || $0.targetProfile != nil) && $0.kind != .unchanged
         }.map(\.id)))
     }
 
     private var cloud: CloudWorkspaceState { state.cloud }
     private var selectable: Set<String> {
-        Set(preview.changes.filter { $0.target != nil && $0.kind != .unchanged }.map(\.id))
+        Set(preview.changes.filter { ($0.target != nil || $0.targetProfile != nil) && $0.kind != .unchanged }.map(\.id))
     }
     private var hasFullRestoreChanges: Bool {
         preview.changes.contains { $0.kind != .unchanged } || !preview.remoteChanges.isEmpty
+    }
+    private var requiredServers: Set<String> {
+        let members = preview.changes.filter { selected.contains($0.id) }.compactMap(\.targetProfile).flatMap(\.serverIDs)
+        return Set(members).subtracting(state.servers.map(\.id))
     }
 
     var body: some View {
@@ -188,7 +199,7 @@ struct CloudSnapshotRestoreSheet: View {
             HStack(alignment: .top, spacing: 8) {
                 Label(preview.snapshot.date.formatted(date: .abbreviated, time: .shortened), systemImage: "calendar")
                 if let note = preview.snapshot.note { Text(note).lineLimit(2) }
-                Text("\(preview.snapshot.serverCount) 项")
+                Text("\(preview.snapshot.serverCount) 个 MCP · \(preview.snapshot.profileCount) 个 Profile")
                 Spacer(minLength: 0)
             }
             .font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.secondary)
@@ -223,26 +234,39 @@ struct CloudSnapshotRestoreSheet: View {
         HStack(alignment: .top, spacing: 8) {
             if mode == .selected {
                 Toggle(isOn: Binding(
-                    get: { selected.contains(change.id) },
+                    get: { selected.contains(change.id) || requiredServers.contains(change.id) },
                     set: { if $0 { selected.insert(change.id) } else { selected.remove(change.id) } }
                 )) {
-                    Text("恢复 \(change.id)")
+                    Text("恢复 \(change.name)")
                 }
                 .toggleStyle(.checkbox).labelsHidden()
-                .disabled(!selectable.contains(change.id))
+                .disabled(!selectable.contains(change.id) || requiredServers.contains(change.id))
                 .padding(.top, 2)
             }
             DisclosureGroup {
-                CloudEntryComparison(
-                    left: change.current, right: change.target,
-                    leftTitle: remote ? "当前远端中央配置库" : "当前本机中央配置库", rightTitle: "快照版本"
-                )
+                let current = remote ? "当前远端中央配置库" : "当前本机中央配置库"
+                Group {
+                    if change.profileID != nil {
+                        CloudProfileComparison(left: change.currentProfile, right: change.targetProfile,
+                                               leftTitle: current, rightTitle: "快照版本")
+                    } else {
+                        CloudEntryComparison(left: change.current, right: change.target,
+                                             leftTitle: current, rightTitle: "快照版本")
+                    }
+                }
                 .padding(.top, 8)
             } label: {
                 HStack(spacing: 8) {
-                    Text(change.id).font(WorkspaceStyle.title)
-                    if let entry = change.target ?? change.current { FormatBadge(label: entry.transport.formatLabel) }
+                    Text(change.name).font(WorkspaceStyle.title)
+                    if change.profileID != nil {
+                        FormatBadge(label: "Profile")
+                    } else if let entry = change.target ?? change.current {
+                        FormatBadge(label: entry.transport.formatLabel)
+                    }
                     Spacer()
+                    if mode == .selected && requiredServers.contains(change.id) {
+                        Text("所选 Profile 需要").font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.muted)
+                    }
                     switch change.kind {
                     case .added: countBadge("新增", background: WorkspaceStyle.greenTint, ink: WorkspaceStyle.greenInk)
                     case .modified: countBadge("配置不同", background: WorkspaceStyle.blueTint, ink: WorkspaceStyle.blue)
@@ -263,7 +287,7 @@ struct CloudSnapshotRestoreSheet: View {
     private var footer: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let error = cloud.snapshotError { CloudErrorLabel(message: error) }
-            Label("恢复前会备份本机中央配置库。恢复结果会作为新变更同步到远端，写入 Agent 需经同步预览确认。",
+            Label("恢复前会备份本机中央配置库。恢复结果会作为新变更同步到远端，写入 Agent 需在对应环境中确认。",
                   systemImage: "shield")
                 .font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.secondary)
             HStack {
@@ -305,7 +329,7 @@ struct CloudSnapshotCreateSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("创建远端版本快照").font(WorkspaceStyle.headline).accessibilityAddTraits(.isHeader)
-            Text("加密备份当前中央配置库中的 \(state.servers.count) 个 MCP 条目。")
+            Text("加密备份 \(state.servers.count) 个 MCP 和 \(state.registry.profiles.count) 个 Profile。")
                 .foregroundStyle(WorkspaceStyle.secondary)
             TextField("备注（可选）", text: $note, axis: .vertical)
                 .lineLimit(2...4).textFieldStyle(.plain).workspaceField()
@@ -333,6 +357,38 @@ struct CloudSnapshotCreateSheet: View {
                 state.sheet = nil
             }
         }
+    }
+}
+
+private struct CloudProfileComparison: View {
+    let left: MCPProfile?
+    let right: MCPProfile?
+    let leftTitle: String
+    let rightTitle: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: Gap.sm) {
+            panel(leftTitle, profile: left)
+            panel(rightTitle, profile: right)
+        }
+    }
+
+    private func panel(_ title: String, profile: MCPProfile?) -> some View {
+        VStack(alignment: .leading, spacing: Gap.xs) {
+            Text(title).font(WorkspaceStyle.title)
+            if let profile {
+                Text(profile.name).font(WorkspaceStyle.label).textSelection(.enabled)
+                Text(profile.serverIDs.isEmpty ? "没有 MCP 成员" : profile.serverIDs.sorted().joined(separator: "、"))
+                    .font(WorkspaceStyle.mono).foregroundStyle(WorkspaceStyle.secondary).textSelection(.enabled)
+            } else {
+                Label("无此 Profile", systemImage: "minus.circle")
+                    .font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.amberInk)
+            }
+        }
+        .padding(Gap.sm)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(WorkspaceStyle.inset, in: RoundedRectangle(cornerRadius: Corner.base))
+        .overlay { RoundedRectangle(cornerRadius: Corner.base).strokeBorder(WorkspaceStyle.border) }
     }
 }
 
@@ -407,8 +463,6 @@ private struct CloudEntryComparison: View {
             fields.append(Field(title: "URL", value: url))
             if !headers.isEmpty { fields.append(secretMap("请求头", headers)) }
         }
-        let toolNames = ToolID.workspaceOrder.filter(entry.enabledTools.contains).map(\.title)
-        fields.append(Field(title: "工具分配", value: toolNames.isEmpty ? "无" : toolNames.joined(separator: "、")))
         if !entry.tags.isEmpty { fields.append(Field(title: "标签", value: entry.tags.joined(separator: "、"))) }
         if let notes = entry.notes { fields.append(Field(title: "备注", value: notes)) }
         for tool in ToolID.workspaceOrder {

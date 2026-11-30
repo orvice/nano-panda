@@ -6,6 +6,7 @@ struct ImportWizardSheet: View {
     let discovery: DiscoveryResult
     @State private var choices: [String: ImportChoice] = [:]
     @State private var error: String?
+    @State private var profileID: UUID?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Gap.md) {
@@ -16,7 +17,7 @@ struct ImportWizardSheet: View {
             }
             if discovery.groups.isEmpty && discovery.issues.isEmpty {
                 ContentUnavailableView("未发现 MCP", systemImage: "magnifyingglass",
-                                       description: Text("可以在「Agent 工具」页检查配置路径。"))
+                                       description: Text("可以在「环境」中检查本机配置路径。"))
                     .frame(maxHeight: .infinity)
             } else {
                 ScrollView {
@@ -32,16 +33,24 @@ struct ImportWizardSheet: View {
                     .font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.red)
             }
             HStack(spacing: Gap.sm) {
+                Picker("添加到 Profile", selection: $profileID) {
+                    Text("仅导入目录").tag(nil as UUID?)
+                    ForEach(state.registry.profiles, id: \.id) { profile in
+                        Text(profile.name).tag(Optional(profile.id))
+                    }
+                }
+                .fixedSize()
                 Spacer()
                 Button("取消") { state.sheet = nil }
                     .buttonStyle(WorkspaceButton()).keyboardShortcut(.cancelAction)
                 Button("导入") {
-                    do { try state.importDiscovery(discovery, choices: choices) }
+                    do { try state.importDiscovery(discovery, choices: choices, profileID: profileID) }
                     catch { self.error = error.localizedDescription }
                 }
                 .buttonStyle(WorkspaceButton(kind: .primary))
                 .keyboardShortcut(.defaultAction)
-                .disabled(discovery.groups.isEmpty || discovery.groups.contains { $0.isConflict && choices[$0.id] == nil })
+                .disabled(!discovery.groups.contains { choices[$0.id] != .skip } ||
+                          discovery.groups.contains { $0.isConflict && choices[$0.id] == nil })
             }
         }
         .padding(Gap.xl).frame(width: 700, height: 600)
@@ -75,7 +84,7 @@ struct ImportWizardSheet: View {
                     get: { choices[group.id] },
                     set: { choices[group.id] = $0 }
                 )) {
-                    Text(group.isConflict ? "请选择" : "合并工具分配").tag(Optional<ImportChoice>.none)
+                    Text(group.isConflict ? "请选择" : "导入").tag(Optional<ImportChoice>.none)
                     if group.existing != nil {
                         Text("使用中央配置库版本").tag(ImportChoice.existing as ImportChoice?)
                     }

@@ -67,10 +67,8 @@ struct NanoPandaApp: App {
                 Divider()
                 Button("扫描本机导入", action: state.scan)
                     .keyboardShortcut("i", modifiers: [.command, .shift])
-                Button("同步预览", action: state.preview)
+                Button("打开环境") { state.destination = .environments }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
-                Button("刷新工具状态", action: state.refresh)
-                    .keyboardShortcut("r")
             }
         }
     }

@@ -55,6 +55,20 @@ struct MainSplitView: View {
                     CloudSnapshotRestoreSheet(state: state, preview: preview)
                 }
             case .cloudCreateSnapshot: CloudSnapshotCreateSheet(state: state)
+            case .profileEditor: ProfileEditorSheet(state: state, profile: state.editingProfile)
+            case .environmentEditor: EnvironmentEditorSheet(state: state, environment: state.editingEnvironment)
+            case .environmentPreview:
+                if let environment = state.operationEnvironment {
+                    EnvironmentPreviewSheet(state: state, environment: environment)
+                }
+            case .environmentRestore:
+                if let environment = state.operationEnvironment, let snapshot = state.selectedBackup {
+                    EnvironmentRestoreSheet(state: state, environment: environment, snapshot: snapshot)
+                }
+            case .environmentReconcile:
+                if let environment = state.operationEnvironment {
+                    EnvironmentReconciliationSheet(state: state, environment: environment)
+                }
             }
         }
         .confirmationDialog(
@@ -64,7 +78,7 @@ struct MainSplitView: View {
         ) { id in
             Button("删除 MCP", role: .destructive) { state.delete(id) }
         } message: { _ in
-            Text("已托管的工具配置将在下一次确认同步时移除。")
+            Text("将从目录和引用它的 Profile 中移除。各环境的文件变更可在下次应用前预览。")
         }
         .alert("操作未完成", isPresented: Binding(
             get: { state.failure != nil }, set: { if !$0 { state.failure = nil } }
@@ -80,16 +94,18 @@ struct MainSplitView: View {
         switch state.destination {
         case .matrix: ToolMatrixView(state: state)
         case .tools: ToolSettingsView(state: state)
+        case .profiles: ProfilesView(state: state)
+        case .environments: EnvironmentsView(state: state)
         case .cli: CLIToolsView(home: state.engine.home, query: state.cliSearch)
         case .cloud: CloudSyncView(state: state)
         case let .server(id):
             if let server = state.servers.first(where: { $0.id == id }) {
                 ServerWorkspaceView(state: state, server: server, inspectorVisible: $inspectorVisible)
             } else {
-                OverviewView(state: state)
+                CatalogView(state: state)
             }
         case .overview, nil:
-            OverviewView(state: state)
+            CatalogView(state: state)
         }
     }
 

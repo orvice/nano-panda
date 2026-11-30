@@ -121,15 +121,13 @@ struct EnvironmentCard: View {
 // MARK: JSON 源码
 
 struct SourceCard: View {
-    let state: AppState
     let server: MCPServer
-    let overview: ServerOverview
     @State private var selectedTool: ToolID?
     @State private var revealed = false
     @State private var copied = false
 
     private var tool: ToolID {
-        selectedTool ?? overview.entries.first(where: \.isEnabled)?.tool ?? ToolID.workspaceOrder[0]
+        selectedTool ?? .claudeCode
     }
 
     var body: some View {
@@ -171,15 +169,14 @@ struct SourceCard: View {
 
     private var toolChips: some View {
         FlowLayout(spacing: Gap.xs, lineSpacing: Gap.xs) {
-            ForEach(overview.entries) { entry in
-                let selected = entry.tool == tool
+            ForEach(ToolID.workspaceOrder) { candidate in
+                let selected = candidate == tool
                 Button {
-                    selectedTool = entry.tool
+                    selectedTool = candidate
                     copied = false
                 } label: {
                     HStack(spacing: 5) {
-                        if entry.state != .disabled { StatusDot(color: entry.state.dot, size: 6) }
-                        Text(entry.tool.title).font(WorkspaceStyle.smallLabel)
+                        Text(candidate.title).font(WorkspaceStyle.smallLabel)
                     }
                     .foregroundStyle(selected ? WorkspaceStyle.ink : WorkspaceStyle.secondary)
                     .padding(.horizontal, Gap.md).frame(height: 28)
@@ -194,16 +191,9 @@ struct SourceCard: View {
     }
 
     private func footer(for tool: ToolID) -> some View {
-        let path = state.engine.path(for: tool, in: state.registry).path
         let warnings = AgentAdapter(tool).warnings(for: server)
         return VStack(alignment: .leading, spacing: Gap.xs) {
             HStack(spacing: Gap.sm) {
-                Text("写入位置").font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.muted)
-                Text(Self.abbreviated(path, home: state.engine.home))
-                    .font(WorkspaceStyle.mono).foregroundStyle(WorkspaceStyle.secondary)
-                    .lineLimit(1).truncationMode(.middle)
-                    .textSelection(.enabled)
-                Spacer(minLength: 0)
                 FormatBadge(label: tool.formatLabel)
             }
             ForEach(warnings, id: \.self) { warning in

@@ -3,11 +3,12 @@ import NanoPandaCore
 import Observation
 
 enum Destination: Hashable {
-    case overview, server(String), matrix, tools, cli, cloud
+    case overview, server(String), profiles, environments, matrix, tools, cli, cloud
 }
 
 enum ActiveSheet: String, Identifiable {
     case new, edit, paste, scan, sync, path, restore, inspect, importArchive, exportArchive
+    case profileEditor, environmentEditor, environmentPreview, environmentRestore, environmentReconcile
     case cloudConflicts, cloudRestore, cloudCreateSnapshot
     var id: Self { self }
 }
@@ -56,6 +57,15 @@ final class AppState {
     var cliSearch = ""
     var searchRequest = 0
     var previewRegistry: Registry?
+    var selectedProfileID: UUID?
+    var selectedEnvironmentID: UUID?
+    var editingProfile: MCPProfile?
+    var editingEnvironment: MCPEnvironment?
+    var operationEnvironment: MCPEnvironment?
+    var selectedBackup: BackupSnapshot?
+    var environmentResults: [UUID: EnvironmentSyncResult] = [:]
+    var environmentHistoryRevision = 0
+    var environmentsAwaitingReconciliation: Set<UUID> = []
     private(set) var canGoBack = false
     private(set) var canGoForward = false
     @ObservationIgnored private var deferredCloudConflict = false
@@ -73,7 +83,6 @@ final class AppState {
             registry = try engine.store.load()
             canEdit = true
             refresh()
-            if let first = servers.first { destination = .server(first.id) }
         } catch {
             failure = "无法读取中央配置库。\n" + error.localizedDescription
         }
@@ -83,9 +92,9 @@ final class AppState {
 
     func refresh() {
         guard canEdit else { return }
-        plan = engine.preview(registry)
         do {
             snapshots = try engine.backups()
+            try refreshReconciliation()
             backupIssue = nil
         } catch {
             backupIssue = error.localizedDescription
@@ -137,8 +146,16 @@ final class AppState {
     func validateArchiveDestination(_ url: URL) throws {
         let path = url.standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
         let registryPath = engine.store.directory.path.lowercased()
-        let toolPaths = ToolID.allCases.map {
-            engine.path(for: $0, in: registry).standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
+        let localTargets = registry.environments.filter { $0.target == .local }
+        let pathSets = [Registry()] + localTargets.map { environment in
+            var paths = Registry()
+            paths.customPaths = environment.customPaths
+            return paths
+        }
+        let toolPaths = pathSets.flatMap { paths in
+            ToolID.allCases.map {
+                engine.path(for: $0, in: paths).standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
+            }
         }
         guard path != registryPath, !path.hasPrefix(registryPath + "/"), !toolPaths.contains(path) else {
             throw PandaError.invalid("请选择 Nano Panda 配置目录和 Agent 配置文件之外的导出位置。")
@@ -147,8 +164,17 @@ final class AppState {
 
     func scan() {
         guard canEdit else { return }
-        discovery = engine.discover(registry)
+        discovery = engine.discover(discoveryRegistry)
         sheet = .scan
+    }
+
+    private var discoveryRegistry: Registry {
+        var source = registry
+        let local = registry.environments.first { $0.id == MCPEnvironment.localID && $0.target == .local } ??
+            registry.environments.first { $0.target == .local }
+        source.customPaths = local?.customPaths ?? [:]
+        source.receipts = [:]
+        return source
     }
 
     func focusSearch() {
@@ -229,6 +255,7 @@ final class AppState {
 
     func inspect(_ tool: ToolID) {
         editingTool = tool
+        plan = engine.preview(registry)
         refresh()
         sheet = .inspect
     }
@@ -241,6 +268,7 @@ final class AppState {
 
     func preview() {
         guard canEdit else { return }
+        plan = engine.preview(registry)
         refresh()
         if matrixEdits.isEmpty {
             previewRegistry = nil
@@ -323,11 +351,10 @@ final class AppState {
         if server.id != original && updated.servers.contains(where: { $0.id == server.id }) {
             throw PandaError.invalid("中央配置库已存在「\(server.id)」。")
         }
-        if let original, let index = updated.servers.firstIndex(where: { $0.id == original }) {
-            updated.servers[index] = server
-        } else {
-            updated.servers.append(server)
+        if let original, !updated.servers.contains(where: { $0.id == original }) {
+            throw PandaError.stale("MCP 已删除。请重新打开目录。")
         }
+        try updated.upsertServer(server, replacing: original)
         try save(updated)
         sheet = nil
         destination = .server(server.id)
@@ -355,27 +382,46 @@ final class AppState {
         if let first = entries.first { destination = .server(first.id) }
     }
 
-    func importDiscovery(_ discovery: DiscoveryResult, choices: [String: ImportChoice]) throws {
-        try save(discovery.importing(choices, into: registry))
+    func importDiscovery(_ discovery: DiscoveryResult, choices: [String: ImportChoice], profileID: UUID?) throws {
+        let imported = try discovery.importing(choices, into: discoveryRegistry)
+        var updated = registry
+        let original = Dictionary(uniqueKeysWithValues: registry.servers.map { ($0.id, $0) })
+        updated.servers = imported.servers.map { entry in
+            var server = entry
+            server.enabledTools = original[server.id]?.enabledTools ?? []
+            return server
+        }
+        if let profileID {
+            guard let index = updated.profiles.firstIndex(where: { $0.id == profileID }) else {
+                throw PandaError.stale("所选 Profile 已删除。请选择其他 Profile。")
+            }
+            let existing = Set(registry.servers.map(\.id))
+            let selected = discovery.groups.filter { group in
+                choices[group.id] != .skip && (choices[group.id] != .separate || group.existing == nil)
+            }.map(\.id)
+            updated.profiles[index].serverIDs.formUnion(selected)
+            updated.profiles[index].serverIDs.formUnion(updated.servers.map(\.id).filter { !existing.contains($0) })
+        }
+        try save(updated)
         sheet = nil
     }
 
     func delete(_ id: String) {
         perform {
             var updated = registry
-            updated.servers.removeAll { $0.id == id }
+            updated.removeServer(id: id)
             try save(updated)
             destination = .overview
             if sheet == .edit { sheet = nil }
         }
     }
 
-    private func save(_ updated: Registry) throws {
+    func save(_ updated: Registry) throws {
         guard canEdit else { throw PandaError.invalid("中央配置库无法编辑。") }
         try engine.store.save(updated, replacing: registry)
-        let changedServers = updated.servers != registry.servers
+        let sharedChanged = updated.servers != registry.servers || updated.profiles != registry.profiles
         updateRegistry(updated)
-        if changedServers { cloud.registryDidChange() }
+        if sharedChanged { cloud.registryDidChange() }
     }
 
     private func reloadCloudRegistry() throws {
