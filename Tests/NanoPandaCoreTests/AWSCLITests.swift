@@ -437,11 +437,14 @@ final class AWSCLITests: XCTestCase {
 
     func testVersionProbeTimesOutForManualPath() async throws {
         let fake = try configuredFake()
-        try fake.setSleepOnExport(seconds: 30)
+        try fake.setSleepOnVersion(seconds: 30)
         let cli = fake.awsCLI(pathDirectories: [], versionTimeout: .milliseconds(200))
+        let clock = ContinuousClock()
+        let started = clock.now
         await XCTAssertThrowsErrorAsync(try await cli.locate(manualPath: fake.executable.path)) { error in
             XCTAssertEqual(error as? AWSCLIError, .notExecutable(path: fake.executable.path))
         }
+        XCTAssertLessThan(clock.now - started, .seconds(5))
     }
 
     func testCancellingExportTaskTerminatesChild() async throws {
