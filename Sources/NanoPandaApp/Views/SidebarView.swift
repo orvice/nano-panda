@@ -63,14 +63,9 @@ struct SidebarView: View {
 
     private var navigation: some View {
         VStack(alignment: .leading, spacing: Gap.xs) {
-            row("概览", symbol: "house", selected: state.destination == .overview) { state.destination = .overview }
-            row("工具矩阵", symbol: "square.grid.2x2", selected: state.destination == .matrix) { state.destination = .matrix }
-            row("Agent 工具", symbol: "cable.connector", selected: state.destination == .tools) {
-                state.destination = .tools
-            } accessory: {
-                Text(ToolID.allCases.count, format: .number)
-                    .font(WorkspaceStyle.monoLabel).foregroundStyle(WorkspaceStyle.muted)
-            }
+            row("MCP 目录", symbol: "square.grid.2x2", selected: state.destination == .overview) { state.destination = .overview }
+            row("Profiles", symbol: "square.stack", selected: state.destination == .profiles) { state.destination = .profiles }
+            row("环境", symbol: "desktopcomputer", selected: state.destination == .environments) { state.destination = .environments }
             row("云端同步", symbol: "checkmark.icloud", selected: state.destination == .cloud, action: state.openCloud) {
                 if state.cloud.isSyncing {
                     ProgressView().controlSize(.small).scaleEffect(0.55).frame(width: 8, height: 8)
@@ -132,13 +127,11 @@ struct SidebarView: View {
 
     private func serverRow(_ server: MCPServer) -> some View {
         let selected = state.destination == .server(server.id)
-        let health = state.overview(for: server).health
         return row(server.id, symbol: server.symbolName, selected: selected, truncation: .middle) {
             state.destination = .server(server.id)
         } accessory: {
-            if health != .idle { StatusDot(color: health.dot) }
+            EmptyView()
         }
-        .accessibilityValue(health.label)
         .contextMenu {
             Button("编辑参数…") { state.edit(server.id) }.disabled(!state.canEdit)
             Button("复制名称") {

@@ -1,7 +1,7 @@
 import NanoPandaCore
 import SwiftUI
 
-/// 52pt 高的面包屑头部：前进后退、当前位置、搜索与「同步变更」。
+/// 52pt 高的面包屑头部：前进后退、当前位置和搜索。
 struct WorkspaceHeader: View {
     /// 侧栏收起后，红绿灯会悬浮在头部左端，需要让出这段宽度。
     static let trafficLightInset: CGFloat = 84
@@ -31,7 +31,6 @@ struct WorkspaceHeader: View {
             Spacer(minLength: Gap.md)
             HStack(spacing: Gap.sm) {
                 searchField
-                syncButton
                 if showsInspectorToggle {
                     IconButton(
                         symbol: "sidebar.right", label: inspectorVisible ? "隐藏检查器" : "显示检查器", active: inspectorVisible
@@ -69,14 +68,11 @@ struct WorkspaceHeader: View {
         switch state.destination {
         case let .server(id):
             guard let server = state.servers.first(where: { $0.id == id }) else { return ("MCP 服务", nil, "") }
-            let overview = state.overview(for: server)
-            var parts = [server.transport.formatLabel, "全局配置"]
-            if let written = state.lastWrite(of: overview) {
-                parts.append(RelativeTime.text(for: written) + "写入")
-            } else {
-                parts.append(overview.assignedCount == 0 ? "尚未分配工具" : "尚未同步")
-            }
-            return (server.id, overview.health == .idle ? nil : overview.health.dot, parts.joined(separator: " · "))
+            return (server.id, nil, server.transport.formatLabel)
+        case .profiles:
+            return ("Profiles", nil, "\(state.registry.profiles.count) 个 Profile")
+        case .environments:
+            return ("环境", nil, "\(state.registry.environments.count) 个环境")
         case .matrix:
             return ("工具矩阵", nil, "按工具启用或停用 MCP")
         case .tools:
@@ -86,8 +82,7 @@ struct WorkspaceHeader: View {
         case .cloud:
             return ("云端同步", state.cloud.tint, state.cloud.status)
         case .overview, nil:
-            let pending = state.pendingTools.count
-            return ("概览", nil, "\(state.servers.count) 个 MCP" + (pending > 0 ? " · \(pending) 个工具待同步" : ""))
+            return ("MCP 目录", nil, "\(state.servers.count) 个 MCP")
         }
     }
 
@@ -124,25 +119,4 @@ struct WorkspaceHeader: View {
         }
     }
 
-    // MARK: 同步
-
-    private var syncButton: some View {
-        Button(action: state.preview) {
-            HStack(spacing: Gap.xs + 2) {
-                Image(systemName: "arrow.triangle.2.circlepath").font(.system(size: 12, weight: .semibold))
-                Text("同步变更")
-                if !state.pendingTools.isEmpty {
-                    Text(state.pendingTools.count, format: .number)
-                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(WorkspaceStyle.blue)
-                        .frame(minWidth: 16, minHeight: 16)
-                        .padding(.horizontal, 2)
-                        .background(.white, in: Capsule())
-                }
-            }
-        }
-        .buttonStyle(WorkspaceButton(kind: .primary))
-        .disabled(!state.canEdit)
-        .help(state.pendingTools.isEmpty ? "预览并写入同步变更" : "\(state.pendingTools.count) 个工具有待写入的变更")
-    }
 }

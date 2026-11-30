@@ -218,7 +218,7 @@ struct CloudSyncView: View {
                 .background(WorkspaceStyle.amberTint, in: RoundedRectangle(cornerRadius: 6))
             }
             if let message = cloud.syncError { CloudErrorLabel(message: message) }
-            Text("自动同步在启动、窗口回到前台和保存 MCP 条目后运行。拉取只更新中央配置库。要写入本机 Agent，请使用「同步变更」。")
+            Text("自动同步在启动、窗口回到前台和保存目录或 Profile 后运行。要写入 Agent 文件，请在对应环境中预览并应用。")
                 .font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.muted)
         }
         .workspaceCard()
@@ -396,7 +396,9 @@ struct CloudSyncView: View {
             Text(snapshot.note ?? "—").lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .help(snapshot.note ?? "")
-            Text("\(snapshot.serverCount) 项").monospacedDigit().frame(width: 62, alignment: .leading)
+            Text("\(snapshot.serverCount + snapshot.profileCount) 项").monospacedDigit()
+                .frame(width: 62, alignment: .leading)
+                .help("\(snapshot.serverCount) 个 MCP · \(snapshot.profileCount) 个 Profile")
             Text(snapshot.sourceDevice).lineLimit(2).frame(width: 112, alignment: .leading)
                 .help(snapshot.sourceDevice)
             HStack(spacing: 4) {

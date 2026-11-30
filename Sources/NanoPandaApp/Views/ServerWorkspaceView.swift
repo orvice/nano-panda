@@ -11,14 +11,12 @@ struct ServerWorkspaceView: View {
     @Binding var inspectorVisible: Bool
     @State private var audit: ServerAudit?
 
-    private var overview: ServerOverview { state.overview(for: server) }
-
     var body: some View {
         HStack(alignment: .top, spacing: Self.shadowRoom) {
             canvas
             if inspectorVisible {
                 ScrollView {
-                    ServerInspectorView(state: state, server: server, overview: overview) {
+                    ServerInspectorView(state: state, server: server) {
                         inspectorVisible = false
                     }
                     .padding(Self.shadowRoom)
@@ -39,9 +37,9 @@ struct ServerWorkspaceView: View {
         ScrollView {
             VStack(spacing: Gap.lg) {
                 switch state.serverTab {
-                case .overview: ServerOverviewTab(state: state, server: server, overview: overview)
+                case .overview: catalogSummary
                 case .environment: EnvironmentCard(state: state, server: server)
-                case .source: SourceCard(state: state, server: server, overview: overview)
+                case .source: SourceCard(server: server)
                 case .audit: AuditCard(server: server, audit: audit) { state.edit(server.id) }
                 }
             }
@@ -49,7 +47,7 @@ struct ServerWorkspaceView: View {
             .frame(maxWidth: 880)
             .frame(maxWidth: .infinity)
             // 概览页的拓扑图自带上边距；其余标签页的卡片不要紧贴头部。
-            .padding(.top, state.serverTab == .overview ? 0 : Gap.lg)
+            .padding(.top, Gap.lg)
             .padding(.bottom, Gap.lg)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -60,6 +58,41 @@ struct ServerWorkspaceView: View {
             )
             .padding(.top, Gap.sm).padding(.bottom, Gap.lg)
             .frame(maxWidth: .infinity)
+        }
+    }
+
+    private var catalogSummary: some View {
+        let profiles = state.registry.profiles.filter { $0.serverIDs.contains(server.id) }
+        return VStack(alignment: .leading, spacing: Gap.lg) {
+            VStack(alignment: .leading, spacing: Gap.md) {
+                CardHeader(symbol: server.symbolName, title: server.id) {
+                    Button("编辑 MCP", systemImage: "pencil") { state.edit(server.id) }
+                        .buttonStyle(WorkspaceButton()).disabled(!state.canEdit)
+                }
+                KeyValueRow(label: "传输协议", value: server.transport.formatLabel)
+                KeyValueRow(label: server.transport.isRemote ? "地址" : "命令", value: server.displayEndpoint)
+                if let notes = server.notes { Text(notes).textSelection(.enabled) }
+            }
+            .workspaceCard()
+            VStack(alignment: .leading, spacing: Gap.md) {
+                CardHeader(symbol: "square.stack", title: "引用此 MCP 的 Profiles") {
+                    Button("打开 Profiles") { state.destination = .profiles }
+                        .buttonStyle(WorkspaceButton())
+                }
+                if profiles.isEmpty {
+                    Text("尚未添加到 Profile。").foregroundStyle(WorkspaceStyle.muted)
+                }
+                ForEach(profiles, id: \.id) { profile in
+                    Button {
+                        state.selectedProfileID = profile.id
+                        state.destination = .profiles
+                    } label: {
+                        Label(profile.name, systemImage: "square.stack")
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .workspaceCard()
         }
     }
 
