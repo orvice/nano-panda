@@ -83,11 +83,12 @@ public enum S3Authentication: Equatable, Sendable {
                 throw PandaError.invalid("请输入有效的 AWS profile 名称。")
             }
             if let cliPath {
-                guard cliPath.hasPrefix("/"),
+                let tildeHome = cliPath.hasPrefix("~/") && !cliPath.dropFirst(2).isEmpty
+                guard cliPath.hasPrefix("/") || tildeHome,
                       cliPath.utf8.count <= 1024,
                       !cliPath.contains("\0"),
                       cliPath.rangeOfCharacter(from: .controlCharacters) == nil else {
-                    throw PandaError.invalid("请输入有效的 AWS CLI 路径（需要绝对路径）。")
+                    throw PandaError.invalid("请输入有效的 AWS CLI 路径（绝对路径，或以 ~/ 开头）。")
                 }
             }
         }
