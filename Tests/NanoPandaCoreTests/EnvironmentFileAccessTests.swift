@@ -65,4 +65,46 @@ final class EnvironmentFileAccessTests: XCTestCase {
         }
         XCTAssertThrowsError(try access.testConnection())
     }
+
+    func testSystemSSHAgainstControlledHost() throws {
+        let environment = ProcessInfo.processInfo.environment
+        let config = try XCTUnwrapOrSkip(environment["NANOPANDA_TEST_SSH_CONFIG"])
+        let directory = try XCTUnwrapOrSkip(environment["NANOPANDA_TEST_SSH_DIRECTORY"])
+        let home = try XCTUnwrapOrSkip(environment["NANOPANDA_TEST_SSH_HOME"])
+
+        let target = EnvironmentTarget.ssh("nanopanda-test")
+        let rejected = SystemEnvironmentFileAccess(target: target) { destination, command, input in
+            try EnvironmentCommand.run(
+                executable: "/usr/bin/ssh",
+                arguments: ["-o", "UserKnownHostsFile=/dev/null", "-F", config] +
+                    SystemEnvironmentFileAccess.sshArguments(destination, command: command),
+                input: input
+            )
+        }
+        XCTAssertThrowsError(try rejected.testConnection())
+        let access = SystemEnvironmentFileAccess(target: target) { destination, command, input in
+            try EnvironmentCommand.run(
+                executable: "/usr/bin/ssh",
+                arguments: ["-F", config] + SystemEnvironmentFileAccess.sshArguments(destination, command: command),
+                input: input
+            )
+        }
+        try access.testConnection()
+        XCTAssertEqual(try access.resolvePath("", for: .geminiCLI), home + "/.gemini/settings.json")
+        let path = try access.resolvePath(directory + "/custom config.json", for: .geminiCLI)
+        let absent = EnvironmentFileSnapshot(data: nil)
+        let written = EnvironmentFileSnapshot(data: Data("{}".utf8), permissions: 0o640)
+        XCTAssertEqual(try access.read(path), absent)
+        try access.replace(path, expected: absent, with: written)
+        XCTAssertEqual(try access.read(path), written)
+        try access.replace(path, expected: written, with: absent)
+        XCTAssertEqual(try access.read(path), absent)
+    }
+
+    private func XCTUnwrapOrSkip(_ value: String?) throws -> String {
+        guard let value else {
+            throw XCTSkip("Set NANOPANDA_TEST_SSH_CONFIG, NANOPANDA_TEST_SSH_DIRECTORY, and NANOPANDA_TEST_SSH_HOME for a controlled SSH host.")
+        }
+        return value
+    }
 }
