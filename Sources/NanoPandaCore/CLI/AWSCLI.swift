@@ -58,20 +58,20 @@ public struct AWSCLI: Sendable {
         guard expanded.hasPrefix("/") else {
             throw AWSCLIError.notExecutable(path: manualPath)
         }
-        let url = URL(fileURLWithPath: expanded)
+        let url = URL(fileURLWithPath: expanded).standardizedFileURL
         let resolved = url.resolvingSymlinksInPath()
         let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey])
         guard values?.isRegularFile == true, values?.isDirectory != true,
               FileManager.default.isExecutableFile(atPath: url.path) else {
             throw AWSCLIError.notExecutable(path: manualPath)
         }
-        guard let version = try await probeVersion(executable: resolved) else {
+        guard let version = try await probeVersion(executable: url) else {
             throw AWSCLIError.notExecutable(path: manualPath)
         }
         guard Self.isSupportedVersion(version) else {
             throw AWSCLIError.unsupportedVersion(found: version)
         }
-        return Installation(url: resolved, version: version, source: .manual)
+        return Installation(url: url, version: version, source: .manual)
     }
 
     private func locateAutomatic() async throws -> Installation {

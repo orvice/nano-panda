@@ -157,6 +157,19 @@ final class AWSCLITests: XCTestCase {
         }
     }
 
+    func testManualPathKeepsUserSymlinkWithoutResolvingTarget() async throws {
+        let fake = try FakeAWSCLI()
+        let link = root.appendingPathComponent("aws-link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: fake.executable)
+        let cli = fake.awsCLI(pathDirectories: [])
+        let installation = try await cli.locate(manualPath: link.path)
+        XCTAssertEqual(installation.url.standardizedFileURL.path, link.standardizedFileURL.path)
+        XCTAssertEqual(installation.version, "2.40.3")
+        XCTAssertEqual(installation.source, .manual)
+        try fake.setExportResponse(profile: "static", stdout: Self.staticCredentialsJSON, stderr: "", exitCode: 0)
+        _ = try await cli.exportCredentials(profile: "static", using: installation)
+    }
+
     func testManualPathExpandsTilde() async throws {
         let fake = try FakeAWSCLI()
         let homeAWS = root.appendingPathComponent("home/aws-cli/aws")
