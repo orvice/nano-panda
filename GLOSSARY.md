@@ -48,6 +48,14 @@ Nano Panda 托管的 MCP 条目及其工具分配的集合。
 
 本机上次成功云端同步时确认的 MCP 条目状态，用于判断两端各自做了哪些变更。
 
+### 手动密钥认证（Access Key Authentication）
+
+S3 兼容目标在 App 配置中保存 Access Key ID 与 Secret Access Key 进行服务端认证的方式。
+
+### 本机 AWS Profile 认证（AWS Profile Authentication）
+
+S3 兼容目标复用本机 AWS CLI 指定 profile 的凭证，而不在 App 配置中保存 S3 访问密钥的方式。
+
 ### 删除墓碑（Deletion Tombstone）
 
 已删除 MCP 名称及其删除修订的记录，用于向其他设备传播删除。
