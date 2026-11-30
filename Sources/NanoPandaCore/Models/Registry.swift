@@ -163,14 +163,105 @@ public struct SyncReceipt: Codable, Equatable {
     public let managedIDs: Set<String>
 }
 
+public struct MCPProfile: Codable, Equatable, Identifiable, Sendable {
+    public static let defaultID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1))
+    static let defaultProfile = MCPProfile(id: defaultID, name: "默认")
+
+    public let id: UUID
+    public var name: String
+    public var serverIDs: Set<String>
+
+    public init(id: UUID = UUID(), name: String, serverIDs: Set<String> = []) {
+        self.id = id
+        self.name = name
+        self.serverIDs = serverIDs
+    }
+}
+
+public enum EnvironmentTarget: Codable, Equatable, Sendable {
+    case local
+    case ssh(String)
+}
+
+public struct MCPEnvironment: Codable, Equatable, Identifiable, Sendable {
+    public static let localID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2))
+
+    public let id: UUID
+    public var name: String
+    public var target: EnvironmentTarget
+    public var profileID: UUID
+    public var enabledTools: Set<ToolID>
+    public var customPaths: [ToolID: String]
+
+    public init(
+        id: UUID = UUID(), name: String, target: EnvironmentTarget = .local,
+        profileID: UUID = MCPProfile.defaultID, enabledTools: Set<ToolID> = [],
+        customPaths: [ToolID: String] = [:]
+    ) {
+        self.id = id
+        self.name = name
+        self.target = target
+        self.profileID = profileID
+        self.enabledTools = enabledTools
+        self.customPaths = customPaths
+    }
+}
+
 public struct Registry: Codable, Equatable {
     public var servers: [MCPServer] = []
+    public var profiles: [MCPProfile] = [.defaultProfile]
+    public var environments: [MCPEnvironment] = [MCPEnvironment(id: MCPEnvironment.localID, name: "本机")]
     public var customPaths: [ToolID: String] = [:]
     public var receipts: [ToolID: SyncReceipt] = [:]
     var cloudRestorationID: UUID?
     private var agentWriteHistory: [ToolID: [Date]]?
     public var agentWrites: [ToolID: [Date]] { agentWriteHistory ?? [:] }
     public init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case servers, profiles, environments, customPaths, receipts, cloudRestorationID, agentWriteHistory
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        servers = try values.decodeIfPresent([MCPServer].self, forKey: .servers) ?? []
+        profiles = try values.decodeIfPresent([MCPProfile].self, forKey: .profiles) ?? profiles
+        environments = try values.decodeIfPresent([MCPEnvironment].self, forKey: .environments) ?? environments
+        customPaths = try values.decodeIfPresent([ToolID: String].self, forKey: .customPaths) ?? [:]
+        receipts = try values.decodeIfPresent([ToolID: SyncReceipt].self, forKey: .receipts) ?? [:]
+        cloudRestorationID = try values.decodeIfPresent(UUID.self, forKey: .cloudRestorationID)
+        agentWriteHistory = try values.decodeIfPresent([ToolID: [Date]].self, forKey: .agentWriteHistory)
+    }
+
+    public mutating func upsertServer(_ server: MCPServer, replacing originalID: String? = nil) throws {
+        try server.validate()
+        if let originalID, originalID != server.id, servers.contains(where: { $0.id == server.id }) {
+            throw PandaError.invalid("已有相同名称的 MCP 条目。")
+        }
+        if let index = servers.firstIndex(where: { $0.id == (originalID ?? server.id) }) {
+            servers[index] = server
+            if let originalID, originalID != server.id {
+                for profileIndex in profiles.indices where profiles[profileIndex].serverIDs.contains(originalID) {
+                    profiles[profileIndex].serverIDs.remove(originalID)
+                    profiles[profileIndex].serverIDs.insert(server.id)
+                }
+            }
+        } else {
+            servers.append(server)
+        }
+    }
+
+    public mutating func removeServer(id: String) {
+        servers.removeAll { $0.id == id }
+        for index in profiles.indices { profiles[index].serverIDs.remove(id) }
+    }
+
+    public mutating func removeProfile(id: UUID) throws {
+        guard !environments.contains(where: { $0.profileID == id }) else {
+            throw PandaError.invalid("请先为绑定此 Profile 的环境选择其他 Profile。")
+        }
+        profiles.removeAll { $0.id == id }
+    }
 
     mutating func recordAgentWrites(_ tools: [ToolID], at date: Date) {
         guard !tools.isEmpty else { return }

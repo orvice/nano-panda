@@ -3,6 +3,197 @@ import XCTest
 @testable import NanoPandaCore
 
 final class CloudSyncEngineTests: XCTestCase {
+    func testProfilesSyncAndCloudDeletionPreservesLocalEnvironmentForRebinding() async throws {
+        let fixture = try Fixture()
+        let shared = server("shared")
+        let profile = MCPProfile(name: "Development", serverIDs: [shared.id])
+        let (firstEngine, secondEngine) = try await fixture.connect()
+        let initial = try fixture.first.load()
+        var first = initial
+        first.servers = [shared]
+        first.profiles[0].serverIDs = [shared.id]
+        first.profiles.append(profile)
+        first.environments[0].customPaths[.codex] = "/first/codex.toml"
+        try fixture.first.save(first, replacing: initial)
+        _ = try await firstEngine.synchronize()
+        _ = try await secondEngine.synchronize()
+
+        let pulled = try fixture.second.load()
+        XCTAssertEqual(pulled.profiles.first, first.profiles.first)
+        XCTAssertEqual(pulled.profiles.last, profile)
+        XCTAssertEqual(pulled.environments, initial.environments)
+        let agentFile = fixture.directory.appendingPathComponent("agent.toml")
+        let agentBytes = Data("# local Agent configuration".utf8)
+        try agentBytes.write(to: agentFile)
+        let environment = MCPEnvironment(
+            name: "NAS", target: .ssh("nas"), profileID: profile.id,
+            enabledTools: [.codex], customPaths: [.codex: agentFile.path]
+        )
+        var second = pulled
+        second.environments.append(environment)
+        try fixture.second.save(second, replacing: pulled)
+        let localChanges = try await secondEngine.hasUnsyncedRegistryChanges()
+        XCTAssertFalse(localChanges)
+
+        var deletion = try fixture.first.load()
+        try deletion.removeProfile(id: profile.id)
+        try fixture.first.save(deletion, replacing: fixture.first.load())
+        _ = try await firstEngine.synchronize()
+        _ = try await secondEngine.synchronize()
+
+        let unbound = try fixture.second.load()
+        XCTAssertFalse(unbound.profiles.contains { $0.id == profile.id })
+        XCTAssertEqual(unbound.environments.last, environment)
+        var rebound = unbound
+        rebound.environments[1].profileID = initial.profiles[0].id
+        try fixture.second.save(rebound, replacing: unbound)
+        XCTAssertEqual(try fixture.first.load().environments, first.environments)
+        XCTAssertEqual(try Data(contentsOf: agentFile), agentBytes)
+    }
+
+    func testRegistryDefaultsAndCatalogMembershipValidation() throws {
+        let fixture = try Fixture()
+        let legacy = Data(#"{"servers":[],"customPaths":[],"receipts":[]}"#.utf8)
+        let empty = try JSONDecoder().decode(Registry.self, from: legacy)
+        XCTAssertEqual(empty, Registry())
+        XCTAssertEqual(empty.environments.map(\.profileID), empty.profiles.map(\.id))
+        XCTAssertEqual(empty.environments.map(\.target), [.local])
+
+        var workspace = empty
+        let original = server("original")
+        workspace.servers = [original]
+        workspace.profiles[0].serverIDs = [original.id]
+        try fixture.first.save(workspace, replacing: empty)
+
+        var invalid = workspace
+        invalid.profiles.removeAll()
+        XCTAssertThrowsError(try fixture.first.save(invalid, replacing: workspace))
+        invalid = workspace
+        invalid.profiles[0].serverIDs.insert("missing")
+        XCTAssertThrowsError(try fixture.first.save(invalid, replacing: workspace))
+        invalid = workspace
+        invalid.environments[0].target = .ssh("-proxy")
+        XCTAssertThrowsError(try fixture.first.save(invalid, replacing: workspace))
+
+        var edited = workspace
+        try edited.upsertServer(server("renamed"), replacing: original.id)
+        XCTAssertEqual(edited.profiles[0].serverIDs, ["renamed"])
+        try fixture.first.save(edited, replacing: workspace)
+        var removed = edited
+        removed.removeServer(id: "renamed")
+        try fixture.first.save(removed, replacing: edited)
+        XCTAssertEqual(try fixture.first.load(), empty)
+    }
+
+    func testProfileEditVersusDeletionExposesBothVersionsAndRejectsStaleChoice() async throws {
+        let fixture = try Fixture()
+        let shared = server("shared")
+        let profile = MCPProfile(name: "Development", serverIDs: [shared.id])
+        var initial = registry([shared])
+        initial.profiles.append(profile)
+        try fixture.first.save(initial, replacing: Registry())
+        let (firstEngine, secondEngine) = try await fixture.connect()
+        _ = try await firstEngine.synchronize()
+        _ = try await secondEngine.synchronize()
+
+        var first = initial
+        try first.removeProfile(id: profile.id)
+        try fixture.first.save(first, replacing: initial)
+        _ = try await firstEngine.synchronize()
+        var second = initial
+        second.profiles[1].name = "Development on second"
+        try fixture.second.save(second, replacing: initial)
+
+        guard case let .conflicts(preview) = try await secondEngine.synchronize(),
+              let conflict = preview.conflicts.first else { return XCTFail("Expected a Profile conflict") }
+        XCTAssertEqual(conflict.profileID, profile.id)
+        XCTAssertEqual(conflict.baseProfile, profile)
+        XCTAssertEqual(conflict.localProfile, second.profiles[1])
+        XCTAssertNil(conflict.remoteProfile)
+        let reviewed = try preview.resolve(choices: [conflict.id: .remote])
+
+        let deleted = first
+        var restored = profile
+        restored.serverIDs = []
+        first.profiles.append(restored)
+        try fixture.first.save(first, replacing: deleted)
+        _ = try await firstEngine.synchronize()
+        guard case let .conflicts(refreshed) = try await secondEngine.synchronize(resolution: reviewed),
+              let updated = refreshed.conflicts.first else { return XCTFail("Expected a refreshed Profile conflict") }
+        XCTAssertEqual(updated.remoteProfile, restored)
+        _ = try await secondEngine.synchronize(resolution: refreshed.resolve(choices: [updated.id: .remote]))
+        XCTAssertEqual(try fixture.second.load().profiles.last, restored)
+    }
+
+    func testProfileSnapshotSelectionRestoresMissingCatalogMembersAndKeepsEnvironment() async throws {
+        let fixture = try Fixture()
+        let shared = server("shared")
+        let profile = MCPProfile(name: "Development", serverIDs: [shared.id])
+        let environment = MCPEnvironment(name: "Remote", target: .ssh("nas"), profileID: profile.id)
+        var original = registry([shared])
+        original.profiles.append(profile)
+        original.environments.append(environment)
+        try fixture.first.save(original, replacing: Registry())
+        let (firstEngine, secondEngine) = try await fixture.connect()
+        _ = try await firstEngine.synchronize()
+        _ = try await secondEngine.synchronize()
+        let snapshot = try await firstEngine.createSnapshot(note: nil, sourceDevice: "first")
+        XCTAssertEqual(snapshot.profileCount, 2)
+
+        let secondInitial = try fixture.second.load()
+        var deletion = secondInitial
+        try deletion.removeProfile(id: profile.id)
+        deletion.removeServer(id: shared.id)
+        try fixture.second.save(deletion, replacing: secondInitial)
+        _ = try await secondEngine.synchronize()
+        _ = try await firstEngine.synchronize()
+
+        let preview = try await firstEngine.previewSnapshot(snapshot.id)
+        let change = try XCTUnwrap(preview.changes.first { $0.profileID == profile.id })
+        XCTAssertEqual(change.kind, .added)
+        XCTAssertEqual(change.targetProfile, profile)
+        _ = try await firstEngine.restoreSnapshot(preview, selectedIDs: [change.id])
+        _ = try await secondEngine.synchronize()
+        let restored = try fixture.first.load()
+        XCTAssertEqual(restored.profiles, original.profiles)
+        XCTAssertEqual(restored.servers, original.servers)
+        XCTAssertEqual(restored.environments, original.environments)
+        XCTAssertEqual(try fixture.second.load().profiles.last, profile)
+        XCTAssertEqual(try fixture.second.load().servers, [shared])
+        XCTAssertEqual(try fixture.second.load().environments, Registry().environments)
+    }
+
+    func testLegacyFullSnapshotPreservesProfilesFromTheCurrentCloudWorkspace() async throws {
+        struct LegacySnapshot: Encodable {
+            let version = 1
+            let id: String
+            let date = Date()
+            let sourceDevice = "legacy"
+            let servers: [MCPServer]
+        }
+        let fixture = try Fixture()
+        let shared = server("shared")
+        let legacy = LegacySnapshot(id: UUID().uuidString.lowercased(), servers: [shared])
+        let bytes = try CloudEnvelope.encode(legacy, kind: .snapshot, encryption: fixture.configuration.encryption)
+        let key = fixture.configuration.target.snapshotPrefix + legacy.id + ".json"
+        await fixture.service.store(bytes, at: "/" + key)
+        let profile = MCPProfile(name: "Remote Profile", serverIDs: [shared.id])
+        var remote = registry([shared])
+        remote.profiles.append(profile)
+        try fixture.second.save(remote, replacing: Registry())
+        let (firstEngine, secondEngine) = try await fixture.connect()
+        _ = try await secondEngine.synchronize()
+
+        let preview = try await firstEngine.previewSnapshot(legacy.id)
+        let change = try XCTUnwrap(preview.changes.first { $0.profileID == profile.id })
+        XCTAssertEqual(change.kind, .added)
+        XCTAssertTrue(preview.remoteChanges.isEmpty)
+        _ = try await firstEngine.restoreSnapshot(preview)
+        _ = try await secondEngine.synchronize()
+        XCTAssertEqual(try fixture.first.load().profiles, remote.profiles)
+        XCTAssertEqual(try fixture.second.load().profiles, remote.profiles)
+    }
+
     func testTwoDevicesPreserveLocalToolStateAndPropagateRename() async throws {
         let fixture = try Fixture()
         let first = fixture.first
@@ -572,6 +763,11 @@ private actor CloudEngineTestService {
     }
 
     func snapshotBytes() -> Data? { objects.first { $0.key.contains("/snapshots/") }?.value.data }
+
+    func store(_ data: Data, at path: String) {
+        version += 1
+        objects[path] = StoredObject(data: data, etag: "\"version-\(version)\"")
+    }
 
     func removeMain() { objects.removeValue(forKey: "/registry.json") }
 

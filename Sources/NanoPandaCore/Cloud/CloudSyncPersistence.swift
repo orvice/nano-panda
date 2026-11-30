@@ -9,17 +9,17 @@ struct SavedCloudConfiguration: Codable {
 struct CloudPendingWrite: Codable {
     let payload: CloudSyncPayload
     let localServers: [MCPServer]
+    var localProfiles: [MCPProfile]?
     var confirmed = false
     var restorationID: UUID?
 
-    func replayLocalChanges(from current: [MCPServer]) -> [MCPServer] {
-        let observed = Dictionary(uniqueKeysWithValues: localServers.map { ($0.id, $0) })
-        let actual = Dictionary(uniqueKeysWithValues: current.map { ($0.id, $0) })
-        var entries = Dictionary(uniqueKeysWithValues: payload.servers.map { ($0.id, $0) })
-        for id in Set(observed.keys).union(actual.keys) where observed[id] != actual[id] {
-            entries[id] = actual[id]
-        }
-        return entries.values.sorted { $0.id < $1.id }
+    func replayLocalChanges(from current: CloudWorkspace) -> CloudWorkspace {
+        CloudWorkspace(
+            servers: payload.servers.replayChanges(observed: localServers, current: current.servers),
+            profiles: (payload.profiles ?? current.profiles).replayChanges(
+                observed: localProfiles ?? current.profiles, current: current.profiles
+            )
+        ).withValidMemberships()
     }
 }
 
@@ -76,6 +76,7 @@ extension RegistryStore {
                 if let pending = state.pending {
                     try pending.payload.validate()
                     try validateCloudServers(pending.localServers)
+                    try validateProfiles(pending.localProfiles ?? [], serverIDs: Set(pending.localServers.map(\.id)))
                 }
                 return state
             }
@@ -87,20 +88,23 @@ extension RegistryStore {
         try LocalFile.write(try JSONEncoder().encode(state), to: cloudStateURL, permissions: 0o600)
     }
 
-    func replaceCloudServers(
-        _ entries: [MCPServer], replacing expected: Registry, restorationID: UUID? = nil
+    func replaceCloudWorkspace(
+        _ workspace: CloudWorkspace, replacing expected: Registry, restorationID: UUID? = nil
     ) throws {
         try locked {
             guard try load() == expected else {
                 throw PandaError.stale("中央配置库在云端操作期间已变化，请重试。")
             }
-            guard expected.servers != entries || restorationID != nil else { return }
+            let servers = workspace.servers.ordered(like: expected.servers)
+            let profiles = workspace.profiles.ordered(like: expected.profiles)
+            guard expected.servers != servers || expected.profiles != profiles || restorationID != nil else { return }
             let backupDirectory = directory.appendingPathComponent("cloud-registry-backups", isDirectory: true)
             let backupURL = backupDirectory.appendingPathComponent(UUID().uuidString + ".json")
             let backup = try LocalFile.read(registryURL) ?? JSONEncoder().encode(expected)
             try LocalFile.write(backup, to: backupURL, permissions: 0o600)
             var updated = expected
-            updated.servers = entries
+            updated.servers = servers
+            updated.profiles = profiles
             if let restorationID { updated.cloudRestorationID = restorationID }
             try write(updated)
         }

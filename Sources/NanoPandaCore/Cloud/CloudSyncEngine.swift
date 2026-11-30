@@ -56,7 +56,10 @@ public actor CloudSyncEngine {
         let state = try store.cloudState(configurationID: config.id)
         if state.pending != nil || state.restoration != nil || state.snapshotRestoration != nil
             || state.stagedRestoration != nil { return true }
-        return try !store.load().servers.hasSameCloudConfigurations(as: state.baseline?.servers ?? [])
+        let current = try store.load().cloudWorkspace
+        let baseline = state.baseline?.workspace(preserving: [.defaultProfile])
+            ?? CloudWorkspace(servers: [], profiles: [.defaultProfile])
+        return !cloudSnapshotChanges(from: baseline, to: current).allSatisfy { $0.kind == .unchanged }
     }
 
     public func testConnection(_ configuration: CloudConfiguration) async throws {
@@ -109,16 +112,15 @@ public actor CloudSyncEngine {
                 restoredIDs = []
             }
             let baseline = pending?.payload ?? state.baseline
-            let localServers = mergeMode == .merge
-                ? pending?.replayLocalChanges(from: registry.servers) ?? registry.servers
-                : registry.servers
+            let current = registry.cloudWorkspace
+            let local = mergeMode == .merge ? pending?.replayLocalChanges(from: current) ?? current : current
             let merge = CloudSyncMerge(
-                base: baseline, local: localServers, remote: remotePayload, explicitlyRestored: restoredIDs
+                base: baseline, local: local, remote: remotePayload, explicitlyRestored: restoredIDs
             )
             let conflicts = mergeMode == .merge ? merge.conflicts : []
             let preview = CloudConflictPreview(
                 conflicts: conflicts, configurationID: session.configuration.id,
-                localServers: registry.servers, remoteRevision: remotePayload?.revision,
+                localWorkspace: current, remoteRevision: remotePayload?.revision,
                 remoteDigest: remoteDigest
             )
             if let resolution {
@@ -132,8 +134,7 @@ public actor CloudSyncEngine {
 
             let merged = try merge.result(mode: mergeMode, choices: resolution?.choices ?? [:])
             if let remotePayload,
-               mode == .forceRemote || (merged.servers.hasSameCloudConfigurations(as: remotePayload.servers)
-                   && merged.tombstones == remotePayload.tombstones) {
+               mode == .forceRemote || merged.matchesContent(of: remotePayload) {
                 return try finish(
                     registry: registry, payload: remotePayload, etag: observed.etag,
                     baseline: state.baseline, configurationID: session.configuration.id,
@@ -160,7 +161,7 @@ public actor CloudSyncEngine {
 
             if let pending {
                 // Commit the recovered revision before recording another candidate.
-                try store.replaceCloudServers(localServers.ordered(like: registry.servers), replacing: registry)
+                try store.replaceCloudWorkspace(local, replacing: registry)
                 state.baseline = pending.payload
                 state.etag = observed.etag
                 state.pending = nil
@@ -173,7 +174,8 @@ public actor CloudSyncEngine {
             }
 
             state.pending = CloudPendingWrite(
-                payload: merged, localServers: registry.servers, restorationID: restoration?.id
+                payload: merged, localServers: current.servers, localProfiles: current.profiles,
+                restorationID: restoration?.id
             )
             try store.saveCloudState(state)
             do {
@@ -201,7 +203,9 @@ public actor CloudSyncEngine {
         defer { close(lock) }
         let active = try session()
         let id = UUID().uuidString.lowercased()
-        let snapshot = CloudSnapshotPayload(id: id, note: note, sourceDevice: sourceDevice, servers: try store.load().servers)
+        let snapshot = CloudSnapshotPayload(
+            id: id, note: note, sourceDevice: sourceDevice, workspace: try store.load().cloudWorkspace
+        )
         let data = try CloudEnvelope.encode(snapshot, kind: .snapshot, encryption: active.encryption)
         let key = try snapshotKey(id: id, in: active)
         do {
@@ -250,13 +254,17 @@ public actor CloudSyncEngine {
         let snapshot = try decodeSnapshot(object, id: id, in: active)
         let main = try await readMain(in: active, replacingDamagedData: false)
         let mainPayload = try decodeSync(main.object, in: active, replacingDamagedData: false)
-        let current = try store.load().servers
+        let current = try store.load().cloudWorkspace
+        let remote = mainPayload?.workspace(preserving: current.profiles)
+            ?? CloudWorkspace(servers: [], profiles: [])
+        let target = snapshotWorkspace(snapshot, current: current, main: mainPayload)
         return CloudSnapshotPreview(
-            snapshot: snapshot.summary, changes: cloudSnapshotChanges(from: current, to: snapshot.servers),
-            remoteChanges: cloudSnapshotChanges(from: mainPayload?.servers ?? [], to: snapshot.servers)
-                .filter { $0.kind != .unchanged },
+            snapshot: snapshot.summary,
+            changes: cloudSnapshotChanges(from: current, to: target)
+                .filter { $0.profileID == nil || $0.kind != .unchanged },
+            remoteChanges: cloudSnapshotChanges(from: remote, to: target).filter { $0.kind != .unchanged },
             reviewedMainDigest: main.digest,
-            configurationID: active.configuration.id, localServers: current,
+            configurationID: active.configuration.id, localWorkspace: current,
             remoteDigest: Data(SHA256.hash(data: object.data)), remoteETag: object.etag
         )
     }
@@ -275,36 +283,57 @@ public actor CloudSyncEngine {
         }
         let snapshot = try decodeSnapshot(object, id: preview.snapshot.id, in: active)
         let main = try await readMain(in: active, replacingDamagedData: false)
-        _ = try decodeSync(main.object, in: active, replacingDamagedData: false)
+        let mainPayload = try decodeSync(main.object, in: active, replacingDamagedData: false)
         if selectedIDs == nil, preview.reviewedMainDigest != main.digest {
             throw PandaError.stale("远端中央配置库在预览后已变化，请重新打开快照预览并确认远端变更。")
         }
         let registry = try store.load()
-        guard registry.servers == preview.localServers else {
+        let current = registry.cloudWorkspace
+        guard current == preview.localWorkspace else {
             throw PandaError.stale("中央配置库在预览后已变化，请重新打开预览。")
         }
-        let entries: [MCPServer]
+        let target = snapshotWorkspace(snapshot, current: current, main: mainPayload)
+        let restored: CloudWorkspace
+        let scope: CloudRestoreScope
         if let selectedIDs {
-            guard !selectedIDs.isEmpty, selectedIDs.isSubset(of: snapshot.servers.map(\.id)) else {
-                throw PandaError.invalid("请选择要恢复的 MCP 条目。")
+            let snapshotProfiles = snapshot.profiles ?? []
+            let available = Set(snapshot.servers.map(\.id)).union(snapshotProfiles.map { cloudProfileKey($0.id) })
+            guard !selectedIDs.isEmpty, selectedIDs.isSubset(of: available) else {
+                throw PandaError.invalid("请选择要恢复的 MCP 条目或 Profile。")
             }
-            entries = registry.servers.filter { !selectedIDs.contains($0.id) }
-                + snapshot.servers.filter { selectedIDs.contains($0.id) }
+            let profiles = snapshotProfiles.filter { selectedIDs.contains(cloudProfileKey($0.id)) }
+            let requiredServers = Set(profiles.flatMap(\.serverIDs)).subtracting(current.servers.map(\.id))
+            let restoredIDs = selectedIDs.union(requiredServers)
+            restored = CloudWorkspace(
+                servers: current.servers.filter { !restoredIDs.contains($0.id) }
+                    + target.servers.filter { restoredIDs.contains($0.id) },
+                profiles: current.profiles.filter { !selectedIDs.contains(cloudProfileKey($0.id)) } + profiles
+            )
+            scope = .selected(restoredIDs)
         } else {
-            entries = snapshot.servers
+            restored = target
+            scope = .all
         }
         var state = try store.cloudState(configurationID: active.configuration.id)
         try reconcileStagedRestoration(in: &state)
         let restoration = CloudSnapshotRestoration(
-            id: UUID(), scope: selectedIDs.map(CloudRestoreScope.selected) ?? .all,
-            reviewedMainDigest: preview.reviewedMainDigest
+            id: UUID(), scope: scope, reviewedMainDigest: preview.reviewedMainDigest
         )
         state.stagedRestoration = restoration
         try store.saveCloudState(state)
-        try store.replaceCloudServers(
-            entries.ordered(like: registry.servers), replacing: registry, restorationID: restoration.id
-        )
+        try store.replaceCloudWorkspace(restored, replacing: registry, restorationID: restoration.id)
         return try await synchronize(in: active)
+    }
+
+    private func snapshotWorkspace(
+        _ snapshot: CloudSnapshotPayload, current: CloudWorkspace, main: CloudSyncPayload?
+    ) -> CloudWorkspace {
+        guard snapshot.profiles == nil, let remoteProfiles = main?.profiles else {
+            return snapshot.workspace(preserving: current.profiles)
+        }
+        let knownRemoteIDs = Set(remoteProfiles.map(\.id)).union((main?.profileTombstones ?? [:]).keys)
+        let localOnly = current.profiles.filter { !knownRemoteIDs.contains($0.id) }
+        return snapshot.workspace(preserving: remoteProfiles + localOnly)
     }
 
     private func reconcileStagedRestoration(in state: inout CloudLocalState) throws {
@@ -366,9 +395,10 @@ public actor CloudSyncEngine {
         registry: Registry, payload: CloudSyncPayload, etag: String?, baseline: CloudSyncPayload?,
         configurationID: UUID, uploaded: Bool
     ) throws -> CloudSyncResult {
-        let entries = payload.servers.ordered(like: registry.servers)
-        try store.replaceCloudServers(entries, replacing: registry)
-        let changes = cloudSnapshotChanges(from: baseline?.servers ?? [], to: payload.servers)
+        let workspace = payload.workspace(preserving: registry.profiles)
+        try store.replaceCloudWorkspace(workspace, replacing: registry)
+        let previous = CloudWorkspace(servers: baseline?.servers ?? [], profiles: baseline?.profiles ?? [.defaultProfile])
+        let changes = cloudSnapshotChanges(from: previous, to: workspace)
         let summary = CloudSyncSummary(
             date: Date(), added: changes.filter { $0.kind == .added }.count,
             modified: changes.filter { $0.kind == .modified }.count,
@@ -400,22 +430,19 @@ private extension String {
 
 private extension CloudConflictPreview {
     func matches(_ previous: Self) -> Bool {
-        configurationID == previous.configurationID && localServers == previous.localServers
+        configurationID == previous.configurationID && localWorkspace == previous.localWorkspace
             && remoteRevision == previous.remoteRevision && remoteDigest == previous.remoteDigest
             && conflicts.map(\.id) == previous.conflicts.map(\.id)
     }
 }
 
-private extension Array where Element == MCPServer {
-    func hasSameCloudConfigurations(as others: [MCPServer]) -> Bool {
-        let byID = Dictionary(uniqueKeysWithValues: others.map { ($0.id, $0) })
-        return count == others.count && allSatisfy { server in
-            byID[server.id].map(server.hasSameCloudConfiguration(as:)) == true
-        }
-    }
-
-    func ordered(like existing: [MCPServer]) -> [MCPServer] {
-        var entries = Dictionary(uniqueKeysWithValues: map { ($0.id, $0) })
-        return existing.compactMap { entries.removeValue(forKey: $0.id) } + entries.values.sorted { $0.id < $1.id }
+private extension CloudSyncPayload {
+    func matchesContent(of remote: Self) -> Bool {
+        guard let profiles, let remoteProfiles = remote.profiles,
+              tombstones == remote.tombstones, profileTombstones == remote.profileTombstones else { return false }
+        return cloudSnapshotChanges(
+            from: CloudWorkspace(servers: servers, profiles: profiles),
+            to: CloudWorkspace(servers: remote.servers, profiles: remoteProfiles)
+        ).allSatisfy { $0.kind == .unchanged }
     }
 }
