@@ -1,9 +1,14 @@
 import Foundation
 
 public protocol EnvironmentFileAccess: Sendable {
+    func connectionIdentity() throws -> String?
     func resolvePath(_ path: String, for tool: ToolID) throws -> String
     func read(_ path: String) throws -> EnvironmentFileSnapshot
     func replace(_ path: String, expected: EnvironmentFileSnapshot, with snapshot: EnvironmentFileSnapshot) throws
+}
+
+public extension EnvironmentFileAccess {
+    func connectionIdentity() throws -> String? { nil }
 }
 
 public struct EnvironmentFileSnapshot: Codable, Equatable, Sendable {
@@ -21,10 +26,15 @@ public struct SystemEnvironmentFileAccess: EnvironmentFileAccess {
 
     private let target: EnvironmentTarget
     private let home: URL
+    private let sshConfiguration: @Sendable (String) throws -> Data?
     private let runSSH: SSHRunner
 
     public init(target: EnvironmentTarget, home: URL = FileManager.default.homeDirectoryForCurrentUser) {
-        self.init(target: target, home: home) { destination, command, input in
+        self.init(target: target, home: home, sshConfiguration: { destination in
+            try EnvironmentCommand.run(
+                executable: "/usr/bin/ssh", arguments: ["-G"] + Self.sshArguments(destination, command: "true"), input: nil
+            )
+        }) { destination, command, input in
             try EnvironmentCommand.run(
                 executable: "/usr/bin/ssh", arguments: Self.sshArguments(destination, command: command), input: input
             )
@@ -33,16 +43,30 @@ public struct SystemEnvironmentFileAccess: EnvironmentFileAccess {
 
     init(
         target: EnvironmentTarget, home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        sshConfiguration: @escaping @Sendable (String) throws -> Data? = { _ in nil },
         runSSH: @escaping SSHRunner
     ) {
         self.target = target
         self.home = home
+        self.sshConfiguration = sshConfiguration
         self.runSSH = runSSH
     }
 
     public func testConnection() throws {
         guard case let .ssh(destination) = target else { return }
         try run(destination, script: #"case "$HOME" in /*) cd "$HOME" ;; *) exit 1 ;; esac"#, arguments: [])
+    }
+
+    public func connectionIdentity() throws -> String? {
+        guard case let .ssh(destination) = target else { return nil }
+        try Self.validate(destination)
+        guard let configuration = try sshConfiguration(destination) else { return nil }
+        let endpointOptions: Set<String> = ["hostname", "user", "port", "hostkeyalias", "proxycommand", "proxyjump"]
+        let endpoint = String(decoding: configuration, as: UTF8.self).split(separator: "\n").filter { line in
+            let key = line.prefix { $0 != " " }
+            return endpointOptions.contains(String(key))
+        }
+        return SyncEngine.digest(Data(endpoint.sorted().joined(separator: "\n").utf8))
     }
 
     public func resolvePath(_ path: String, for tool: ToolID) throws -> String {
@@ -119,6 +143,13 @@ public struct SystemEnvironmentFileAccess: EnvironmentFileAccess {
 
     @discardableResult
     private func run(_ destination: String, script: String, arguments: [String], input: Data? = nil) throws -> Data {
+        try Self.validate(destination)
+        func quote(_ argument: String) -> String { "'" + argument.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        let command = "sh -c " + ([script, "nanopanda"] + arguments).map(quote).joined(separator: " ")
+        return try runSSH(destination, command, input)
+    }
+
+    private static func validate(_ destination: String) throws {
         let parts = destination.split(separator: "@", omittingEmptySubsequences: false)
         let hostCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-:[]%")
         let userCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
@@ -128,9 +159,6 @@ public struct SystemEnvironmentFileAccess: EnvironmentFileAccess {
               parts.count == 1 || (!parts[0].isEmpty && parts[0].unicodeScalars.allSatisfy(userCharacters.contains)) else {
             throw PandaError.invalid("请输入 SSH 配置别名、主机名或 user@host。")
         }
-        func quote(_ argument: String) -> String { "'" + argument.replacingOccurrences(of: "'", with: "'\\''") + "'" }
-        let command = "sh -c " + ([script, "nanopanda"] + arguments).map(quote).joined(separator: " ")
-        return try runSSH(destination, command, input)
     }
 
     static func sshArguments(_ destination: String, command: String) -> [String] {
