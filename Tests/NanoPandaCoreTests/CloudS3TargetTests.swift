@@ -17,7 +17,7 @@ final class CloudS3TargetTests: XCTestCase {
     private let profileName = "work-sso"
     private let profileCLIPath = "/opt/homebrew/bin/aws"
 
-    func testLegacyCloudConfigurationJSONDecodesToManualKeyTarget() throws {
+    func testLegacyCloudConfigurationJSONDecodesToAccessKeyAuthenticationTarget() throws {
         let saved = try JSONDecoder().decode(SavedCloudConfiguration.self, from: Data(legacyCloudConfigurationJSON.utf8))
         XCTAssertEqual(saved.id, legacyConfigurationID)
         guard case let .s3(target) = saved.value.target else {
@@ -53,7 +53,7 @@ final class CloudS3TargetTests: XCTestCase {
         XCTAssertEqual(secret, "legacy-secret-value")
     }
 
-    func testManualKeyTargetReEncodesWithLegacyJSONKeys() throws {
+    func testAccessKeyAuthenticationTargetReEncodesWithLegacyJSONKeys() throws {
         let target = S3CloudTarget(
             endpoint: "https://s3.example.test", region: "us-east-1", bucket: "panda-bucket",
             objectKey: "registry.json", accessKeyID: manualAccessKeyID, secretAccessKey: manualSecret,
@@ -78,7 +78,7 @@ final class CloudS3TargetTests: XCTestCase {
         XCTAssertFalse(fields.keys.contains("awsCLIPath"))
     }
 
-    func testProfileTargetRoundTripOmitsKeyMaterial() throws {
+    func testAWSProfileAuthenticationTargetRoundTripOmitsKeyMaterial() throws {
         let target = S3CloudTarget(
             endpoint: "https://s3.example.test", region: "us-west-2", bucket: "profile-bucket",
             objectKey: "cloud/registry.json",
@@ -110,7 +110,7 @@ final class CloudS3TargetTests: XCTestCase {
         XCTAssertEqual(cliPath, profileCLIPath)
     }
 
-    func testProfileWithoutCLIPathOmitsAwsCLIPathKey() throws {
+    func testAWSProfileAuthenticationWithoutCLIPathOmitsAwsCLIPathKey() throws {
         let target = S3CloudTarget(
             endpoint: "https://s3.example.test", region: "eu-central-1", bucket: "bucket-a",
             objectKey: "registry.json", authentication: .awsProfile(name: profileName, cliPath: nil)
@@ -133,7 +133,7 @@ final class CloudS3TargetTests: XCTestCase {
         }
     }
 
-    func testProfileNameValidation() throws {
+    func testAWSProfileAuthenticationNameValidation() throws {
         XCTAssertNoThrow(try validProfileTarget(name: "default"))
         XCTAssertNoThrow(try validProfileTarget(name: "work@sso.dev/profile"))
         try assertValidationFails(validProfileTarget(name: ""), containing: "AWS profile 名称")
@@ -144,16 +144,35 @@ final class CloudS3TargetTests: XCTestCase {
         try assertValidationFails(validProfileTarget(name: longName), containing: "AWS profile 名称")
     }
 
-    func testProfileCLIPathValidation() throws {
+    func testAWSProfileAuthenticationCLIPathValidation() throws {
+        let message = "请输入有效的 AWS CLI 路径（绝对路径，或以 ~/ 开头）。"
         XCTAssertNoThrow(try validProfileTarget(cliPath: "/usr/local/bin/aws"))
-        try assertValidationFails(validProfileTarget(cliPath: "relative/aws"), containing: "AWS CLI 路径")
-        try assertValidationFails(validProfileTarget(cliPath: "~/aws"), containing: "AWS CLI 路径")
+        XCTAssertNoThrow(try validProfileTarget(cliPath: "~/aws-cli/aws"))
+        try assertValidationFails(validProfileTarget(cliPath: "~"), matching: message)
+        try assertValidationFails(validProfileTarget(cliPath: "~root/aws"), matching: message)
+        try assertValidationFails(validProfileTarget(cliPath: "bin/aws"), matching: message)
+        try assertValidationFails(validProfileTarget(cliPath: "/bin/aws\u{0007}"), matching: message)
         try assertValidationFails(validProfileTarget(cliPath: "/bin/aws\u{0000}"), containing: "AWS CLI 路径")
         let longPath = "/" + String(repeating: "p", count: 1024)
         try assertValidationFails(validProfileTarget(cliPath: longPath), containing: "AWS CLI 路径")
     }
 
-    func testManualKeyValidationUnchanged() throws {
+    func testAWSProfileAuthenticationTildeCLIPathRoundTripsThroughEncodeDecode() throws {
+        let cliPath = "~/aws-cli/aws"
+        let target = S3CloudTarget(
+            endpoint: "https://s3.example.test", region: "us-east-1", bucket: "valid-bucket",
+            objectKey: "registry.json", authentication: .awsProfile(name: profileName, cliPath: cliPath)
+        )
+        try CloudConfiguration(target: .s3(target), encryption: .password("valid-password-12")).validate()
+        let data = try JSONEncoder().encode(target)
+        let loaded = try JSONDecoder().decode(S3CloudTarget.self, from: data)
+        guard case let .awsProfile(_, loadedPath) = loaded.authentication else {
+            return XCTFail("expected profile authentication")
+        }
+        XCTAssertEqual(loadedPath, cliPath)
+    }
+
+    func testAccessKeyAuthenticationValidationUnchanged() throws {
         let valid = CloudConfiguration(
             target: .s3(S3CloudTarget(
                 endpoint: "https://s3.example.test", region: "us-east-1", bucket: "valid-bucket",
@@ -174,14 +193,14 @@ final class CloudS3TargetTests: XCTestCase {
         )
     }
 
-    func testProfileModeStillValidatesConnectionFields() throws {
+    func testAWSProfileAuthenticationModeStillValidatesConnectionFields() throws {
         try assertValidationFails(
             validProfileTarget(bucket: "INVALID"),
             containing: "S3 Bucket"
         )
     }
 
-    func testRegistryStorePersistsProfileConfiguration() throws {
+    func testRegistryStorePersistsAWSProfileAuthenticationConfiguration() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = RegistryStore(directory: directory)
@@ -213,7 +232,7 @@ final class CloudS3TargetTests: XCTestCase {
         XCTAssertEqual(target.endpoint, "https://s3.example.test")
     }
 
-    func testProfileSaveOverManualAtSameLocationKeepsConfigurationIDAndBaseline() throws {
+    func testAWSProfileAuthenticationSaveOverAccessKeyAtSameLocationKeepsConfigurationIDAndBaseline() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = RegistryStore(directory: directory)
@@ -301,6 +320,17 @@ final class CloudS3TargetTests: XCTestCase {
             XCTFail("expected validation failure containing \(fragment)")
         } catch let PandaError.invalid(message) {
             XCTAssertTrue(message.contains(fragment), "message: \(message)")
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+    }
+
+    private func assertValidationFails(_ configuration: CloudConfiguration, matching message: String) throws {
+        do {
+            try configuration.validate()
+            XCTFail("expected validation failure: \(message)")
+        } catch let PandaError.invalid(actual) {
+            XCTAssertEqual(actual, message)
         } catch {
             XCTFail("unexpected error: \(error)")
         }

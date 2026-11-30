@@ -292,7 +292,7 @@ struct CloudSyncView: View {
                 field("Access Key ID", text: $draft.account)
                 field("Secret Access Key", text: $draft.secret, secure: true)
             } else if draft.provider == .s3 {
-                field("Profile 名称", text: $draft.profileName, prompt: "default")
+                field("Profile 名称", text: $draft.profileName, prompt: "例如 default")
                     .accessibilityLabel("AWS Profile 名称")
                 CloudSyncAWSCLIBlock(manualCLIPath: $draft.awsCLIPath)
                 Text(

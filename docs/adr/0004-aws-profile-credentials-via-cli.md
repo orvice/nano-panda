@@ -1,6 +1,6 @@
 # 通过 AWS CLI 导出 Profile 凭证进行 S3 签名
 
-在 [ADR 0003](0003-encrypted-cloud-sync.md) 的 S3 云端同步之上，Profile 模式不在 App 内保存 S3 访问密钥，而是在需要签名时调用用户本机的 AWS CLI v2（`aws configure export-credentials`）导出凭证，再由现有 Swift 客户端完成 SigV4 签名与 HTTP 请求。导出结果只留在进程内存中，不写入配置或同步日志。
+在 [ADR 0003](0003-encrypted-cloud-sync.md) 的 S3 云端同步之上，Profile 模式不在 App 内保存 S3 访问密钥，而是在需要签名时调用用户本机的 AWS CLI v2（`aws configure export-credentials`）导出凭证，再由现有 Swift 客户端完成 SigV4 签名与 HTTP 请求。导出结果只留在进程内存中，不写入配置，也不出现在错误信息里。
 
 ## Considered Options
 

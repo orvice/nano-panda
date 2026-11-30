@@ -5,7 +5,7 @@ import SwiftUI
 struct CloudSyncAWSCLIBlock: View {
     @Binding var manualCLIPath: String
     @State private var status: LocateStatus = .idle
-    @State private var relocateToken = 0
+    @State private var locateGeneration = 0
 
     private enum LocateStatus: Equatable {
         case idle
@@ -16,7 +16,7 @@ struct CloudSyncAWSCLIBlock: View {
 
     private var taskKey: String {
         let path = manualCLIPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        return "\(relocateToken)|\(path)"
+        return "\(locateGeneration)|\(path)"
     }
 
     var body: some View {
@@ -31,7 +31,7 @@ struct CloudSyncAWSCLIBlock: View {
                     .accessibilityLabel("手动指定的 AWS CLI 路径")
             }
             HStack(spacing: 8) {
-                Button("重新查找") { relocateToken &+= 1 }
+                Button("重新查找") { locateGeneration &+= 1 }
                     .buttonStyle(WorkspaceButton())
                     .accessibilityLabel("重新查找 AWS CLI")
                 Button("选择可执行文件…", action: pickExecutable)
@@ -40,7 +40,7 @@ struct CloudSyncAWSCLIBlock: View {
                 if !trimmedManualPath.isEmpty {
                     Button("恢复自动查找") {
                         manualCLIPath = ""
-                        relocateToken &+= 1
+                        locateGeneration &+= 1
                     }
                     .buttonStyle(WorkspaceButton())
                     .accessibilityLabel("恢复自动查找 AWS CLI")
@@ -103,6 +103,6 @@ struct CloudSyncAWSCLIBlock: View {
         }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         manualCLIPath = url.path
-        relocateToken &+= 1
+        locateGeneration &+= 1
     }
 }
