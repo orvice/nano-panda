@@ -1,6 +1,6 @@
 import Foundation
 
-public struct CLIExecutableLookup {
+public struct CLIExecutableLookup: Sendable {
     public struct Match: Equatable, Sendable {
         public enum Source: Sendable {
             case path, commonDirectory
@@ -14,10 +14,14 @@ public struct CLIExecutableLookup {
     private let commonDirectories: [URL]
 
     public init(home: URL, environment: [String: String] = ProcessInfo.processInfo.environment) {
-        let systemDirectories = ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin", "/usr/bin", "/bin"]
+        let systemDirectories = [
+            "/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin", "/usr/bin", "/bin",
+            "/usr/local/aws-cli"
+        ]
         let userDirectories = [
             ".local/bin", ".bun/bin", ".cargo/bin", ".opencode/bin", "go/bin",
-            ".volta/bin", ".npm-global/bin", "Library/pnpm", ".local/share/pnpm"
+            ".volta/bin", ".npm-global/bin", "Library/pnpm", ".local/share/pnpm",
+            "aws-cli"
         ].map { home.appendingPathComponent($0, isDirectory: true) }
         let configuredDirectories = ["PNPM_HOME", "NVM_BIN"].compactMap { environment[$0] }
             .compactMap(Self.absoluteDirectory)
@@ -39,12 +43,30 @@ public struct CLIExecutableLookup {
     }
 
     public func find(_ command: String) -> Match? {
+        findAll(command).first
+    }
+
+    func findAll(_ command: String) -> [Match] {
         guard !command.isEmpty, command != ".", command != "..", !command.contains("/"), !command.utf8.contains(0) else {
-            return nil
+            return []
         }
-        if let url = firstExecutable(command, in: pathDirectories) { return Match(url: url, source: .path) }
-        if let url = firstExecutable(command, in: commonDirectories) { return Match(url: url, source: .commonDirectory) }
-        return nil
+        var matches: [Match] = []
+        var seen: Set<URL> = []
+        for url in executables(named: command, in: pathDirectories) {
+            let resolved = url.resolvingSymlinksInPath().standardizedFileURL
+            guard seen.insert(resolved).inserted else { continue }
+            matches.append(Match(url: url, source: .path))
+        }
+        for url in executables(named: command, in: commonDirectories) {
+            let resolved = url.resolvingSymlinksInPath().standardizedFileURL
+            guard seen.insert(resolved).inserted else { continue }
+            matches.append(Match(url: url, source: .commonDirectory))
+        }
+        return matches
+    }
+
+    var appendedPathDirectories: [String] {
+        commonDirectories.map(\.path)
     }
 
     /// 判断 MCP 的启动命令能否被找到。
@@ -64,16 +86,16 @@ public struct CLIExecutableLookup {
         return find(command) != nil
     }
 
-    private func firstExecutable(_ command: String, in directories: [URL]) -> URL? {
-        for directory in directories {
+    private func executables(named command: String, in directories: [URL]) -> [URL] {
+        directories.compactMap { directory in
             let candidate = directory.appendingPathComponent(command, isDirectory: false)
             let target = candidate.resolvingSymlinksInPath()
             let values = try? target.resourceValues(forKeys: [.isRegularFileKey])
-            if values?.isRegularFile == true, FileManager.default.isExecutableFile(atPath: candidate.path) {
-                return candidate
+            guard values?.isRegularFile == true, FileManager.default.isExecutableFile(atPath: candidate.path) else {
+                return nil
             }
+            return candidate
         }
-        return nil
     }
 
     private static func absoluteDirectory(_ path: String) -> URL? {
