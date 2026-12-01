@@ -42,7 +42,16 @@ public actor CloudSyncEngine {
 
     public func configuration() throws -> CloudConfiguration? { try store.loadCloudConfiguration()?.value }
 
-    public func saveConfiguration(_ configuration: CloudConfiguration) throws {
+    public func saveConfiguration(_ configuration: CloudConfiguration) async throws {
+        if let existing = try store.loadCloudConfiguration()?.value,
+           case let .s3(oldTarget) = existing.target,
+           case .accessKey = oldTarget.authentication,
+           case let .s3(newTarget) = configuration.target,
+           case .awsProfile = newTarget.authentication {
+            try await testConnection(configuration)
+            try store.withCloudOperation { try store.saveCloudConfiguration(configuration) }
+            return
+        }
         try store.withCloudOperation { try store.saveCloudConfiguration(configuration) }
     }
 

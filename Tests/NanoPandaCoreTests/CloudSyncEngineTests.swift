@@ -696,6 +696,362 @@ final class CloudSyncEngineTests: XCTestCase {
         store.servers = servers
         return store
     }
+
+    func testProfileModeSyncPropagatesExportedCredentials() async throws {
+        let fake = try FakeAWSCLI()
+        try fake.setExportResponse(profile: "static", stdout: ProfileFixtures.staticJSON, stderr: "", exitCode: 0)
+        let fixture = try Fixture(useS3: true, profileCLI: fake, exportJSON: ProfileFixtures.staticJSON)
+        let original = server("shared")
+        try fixture.first.save(registry([original]), replacing: Registry())
+        let (firstEngine, secondEngine) = try await fixture.connect()
+        _ = try await firstEngine.synchronize()
+        _ = try await secondEngine.synchronize()
+        XCTAssertEqual(try fixture.second.load().servers, [original])
+    }
+
+    func testProfileModeSyncIncludesSessionTokenWhenTemporary() async throws {
+        let fake = try FakeAWSCLI()
+        try fake.setExportResponse(profile: "proc", stdout: ProfileFixtures.temporaryJSON, stderr: "", exitCode: 0)
+        let fixture = try Fixture(useS3: true, profileCLI: fake, profileName: "proc", exportJSON: ProfileFixtures.temporaryJSON)
+        let sawToken = EngineFlagBox()
+        await fixture.service.trackAuthorization { request in
+            if request.value(forHTTPHeaderField: "x-amz-security-token") == "faketokenproc" {
+                sawToken.value = true
+            }
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("ASIAFAKEPROC") ?? false)
+        }
+        let (firstEngine, secondEngine) = try await fixture.connect()
+        try fixture.first.save(registry([server("only")]), replacing: Registry())
+        _ = try await firstEngine.synchronize()
+        _ = try await secondEngine.synchronize()
+        XCTAssertTrue(sawToken.value)
+    }
+
+    func testS3ProfileConditionalRaceRereadsAndMergesDisjointChanges() async throws {
+        let fake = try FakeAWSCLI()
+        try fake.setExportResponse(profile: "static", stdout: ProfileFixtures.staticJSON, stderr: "", exitCode: 0)
+        let fixture = try Fixture(useS3: true, profileCLI: fake, exportJSON: ProfileFixtures.staticJSON)
+        let firstOriginal = server("first")
+        let secondOriginal = server("second")
+        let original = registry([firstOriginal, secondOriginal])
+        try fixture.first.save(original, replacing: Registry())
+        let (firstEngine, secondEngine) = try await fixture.connect()
+        _ = try await firstEngine.synchronize()
+        _ = try await secondEngine.synchronize()
+        let firstEdit = server("first", notes: "first edit")
+        let secondEdit = server("second", notes: "second edit")
+        try fixture.first.save(registry([firstEdit, secondOriginal]), replacing: original)
+        try fixture.second.save(registry([firstOriginal, secondEdit]), replacing: original)
+        await fixture.service.interceptNextMainWrite {
+            _ = try await secondEngine.synchronize()
+        }
+        _ = try await firstEngine.synchronize()
+        _ = try await secondEngine.synchronize()
+        XCTAssertEqual(try fixture.first.load(), registry([firstEdit, secondEdit]))
+    }
+
+    func testManualToProfileSwitchSucceedsAndStripsStoredKeys() async throws {
+        let manual = try Fixture(useS3: true)
+        let (firstEngine, _) = try await manual.connect()
+        let original = server("shared")
+        try manual.first.save(registry([original]), replacing: Registry())
+        _ = try await firstEngine.synchronize()
+
+        let fake = try FakeAWSCLI()
+        try fake.setExportResponse(profile: "static", stdout: ProfileFixtures.staticJSON, stderr: "", exitCode: 0)
+        guard case let .s3(oldTarget) = manual.configuration.target else { return XCTFail("expected S3") }
+        let profileConfig = CloudConfiguration(
+            target: .s3(S3CloudTarget(
+                endpoint: oldTarget.endpoint, region: oldTarget.region, bucket: oldTarget.bucket,
+                objectKey: oldTarget.objectKey, authentication: .awsProfile(name: "static", cliPath: fake.executable.path),
+                pathStyle: oldTarget.pathStyle, allowHTTP: oldTarget.allowHTTP
+            )),
+            encryption: manual.configuration.encryption
+        )
+        let configURL = manual.first.directory.appendingPathComponent("cloud-configuration.json")
+        try await firstEngine.saveConfiguration(profileConfig)
+        let saved = try await firstEngine.configuration()
+        guard case let .s3(savedTarget) = saved?.target,
+              case .awsProfile = savedTarget.authentication else {
+            return XCTFail("expected profile configuration")
+        }
+        let json = try String(decoding: Data(contentsOf: configURL), as: UTF8.self)
+        XCTAssertFalse(json.contains("example-access-key"))
+        XCTAssertFalse(json.contains("example-secret"))
+        XCTAssertEqual(try mode(at: configURL), 0o600)
+        await manual.service.resetMainObjectPutCount()
+        let afterSwitch = try await firstEngine.synchronize()
+        guard case let .synced(summary) = afterSwitch else {
+            return XCTFail("expected synced result after switch")
+        }
+        XCTAssertFalse(summary.uploaded)
+        let mainWrites = await manual.service.recordedMainObjectPuts()
+        XCTAssertEqual(mainWrites, 0)
+        let unsynced = try await firstEngine.hasUnsyncedRegistryChanges()
+        XCTAssertFalse(unsynced)
+        XCTAssertEqual(try manual.first.load().servers, [original])
+    }
+
+    func testManualToProfileSwitchFailureKeepsManualKeys() async throws {
+        let manual = try Fixture(useS3: true)
+        let (firstEngine, _) = try await manual.connect()
+        try manual.first.save(registry([server("x")]), replacing: Registry())
+        _ = try await firstEngine.synchronize()
+        let configURL = manual.first.directory.appendingPathComponent("cloud-configuration.json")
+        let beforeBytes = try Data(contentsOf: configURL)
+
+        let fake = try FakeAWSCLI()
+        try fake.setExportResponse(
+            profile: "sso-expired",
+            stderr: "aws: [ERROR]: Error when retrieving token from sso: Token has expired and refresh failed\n",
+            exitCode: 255
+        )
+        guard case let .s3(oldTarget) = manual.configuration.target else { return XCTFail("expected S3") }
+        let profileConfig = CloudConfiguration(
+            target: .s3(S3CloudTarget(
+                endpoint: oldTarget.endpoint, region: oldTarget.region, bucket: oldTarget.bucket,
+                objectKey: oldTarget.objectKey, authentication: .awsProfile(name: "sso-expired", cliPath: fake.executable.path),
+                pathStyle: oldTarget.pathStyle, allowHTTP: oldTarget.allowHTTP
+            )),
+            encryption: manual.configuration.encryption
+        )
+        await XCTAssertThrowsErrorAsync(try await firstEngine.saveConfiguration(profileConfig)) { error in
+            XCTAssertEqual(error as? AWSCLIError, .ssoLoginRequired(profile: "sso-expired"))
+        }
+        XCTAssertEqual(try Data(contentsOf: configURL), beforeBytes)
+        _ = try await firstEngine.synchronize()
+        let kept = try await firstEngine.configuration()?.target
+        XCTAssertEqual(kept, manual.configuration.target)
+    }
+
+    func testManualToProfileSwitchHTTPFailureKeepsManualConfiguration() async throws {
+        let manual = try Fixture(useS3: true)
+        let (firstEngine, secondEngine) = try await manual.connect()
+        try manual.first.save(registry([server("x")]), replacing: Registry())
+        _ = try await firstEngine.synchronize()
+        let configURL = manual.first.directory.appendingPathComponent("cloud-configuration.json")
+        let beforeBytes = try Data(contentsOf: configURL)
+
+        let fake = try FakeAWSCLI()
+        try fake.setExportResponse(profile: "static", stdout: ProfileFixtures.staticJSON, stderr: "", exitCode: 0)
+        guard case let .s3(oldTarget) = manual.configuration.target else { return XCTFail("expected S3") }
+        let profileTarget = S3CloudTarget(
+            endpoint: oldTarget.endpoint, region: oldTarget.region, bucket: oldTarget.bucket,
+            objectKey: oldTarget.objectKey, authentication: .awsProfile(name: "static", cliPath: fake.executable.path),
+            pathStyle: oldTarget.pathStyle, allowHTTP: oldTarget.allowHTTP
+        )
+        let engine = CloudSyncEngine(store: manual.first) { request in
+            if request.httpMethod == "HEAD" {
+                let url = try XCTUnwrap(request.url)
+                return (Data(), try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 403, httpVersion: "HTTP/1.1", headerFields: nil)))
+            }
+            return try await manual.service.execute(request)
+        }
+        let profileConfig = CloudConfiguration(target: .s3(profileTarget), encryption: manual.configuration.encryption)
+        await XCTAssertThrowsErrorAsync(try await engine.saveConfiguration(profileConfig)) { error in
+            guard case CloudRemoteError.http(403) = error else {
+                return XCTFail("expected CloudRemoteError.http(403), got \(error)")
+            }
+        }
+        XCTAssertEqual(try Data(contentsOf: configURL), beforeBytes)
+        _ = try await firstEngine.synchronize()
+        _ = try await secondEngine.synchronize()
+    }
+
+    func testFirstTimeProfileSaveSkipsConnectionGate() async throws {
+        let fake = try FakeAWSCLI()
+        let ssoStderr = "aws: [ERROR]: Error when retrieving token from sso: Token has expired and refresh failed\n"
+        try fake.setExportResponse(profile: "gate-check", stderr: ssoStderr, exitCode: 255)
+        let fixture = try Fixture(useS3: true, profileCLI: fake, profileName: "gate-check")
+        let engine = fixture.engine(for: fixture.first)
+        try await engine.saveConfiguration(fixture.configuration)
+        guard case let .s3(target) = try await engine.configuration()?.target,
+              case let .awsProfile(name, _) = target.authentication else {
+            return XCTFail("expected saved profile configuration")
+        }
+        XCTAssertEqual(name, "gate-check")
+    }
+
+    func testProfileToProfileSwitchIsNotGated() async throws {
+        let fake = try FakeAWSCLI()
+        let ssoStderr = "aws: [ERROR]: Error when retrieving token from sso: Token has expired and refresh failed\n"
+        try fake.setExportResponse(profile: "first", stdout: ProfileFixtures.staticJSON, stderr: "", exitCode: 0)
+        try fake.setExportResponse(profile: "second", stderr: ssoStderr, exitCode: 255)
+        let fixture = try Fixture(useS3: true, profileCLI: fake, profileName: "first", exportJSON: ProfileFixtures.staticJSON)
+        let engine = fixture.engine(for: fixture.first)
+        try await engine.saveConfiguration(fixture.configuration)
+        let switched = CloudConfiguration(
+            target: .s3(S3CloudTarget(
+                endpoint: "https://s3.example.invalid", region: "us-east-1", bucket: "panda-bucket",
+                objectKey: "registry.json",
+                authentication: .awsProfile(name: "second", cliPath: fake.executable.path)
+            )),
+            encryption: fixture.configuration.encryption
+        )
+        try await engine.saveConfiguration(switched)
+        guard case let .s3(target) = try await engine.configuration()?.target,
+              case let .awsProfile(name, _) = target.authentication else {
+            return XCTFail("expected profile")
+        }
+        XCTAssertEqual(name, "second")
+    }
+
+    func testProfileToManualSwitchRejectsEmptyKeysAndAcceptsProvidedKeys() async throws {
+        let fake = try FakeAWSCLI()
+        try fake.setExportResponse(profile: "static", stdout: ProfileFixtures.staticJSON, stderr: "", exitCode: 0)
+        let fixture = try Fixture(useS3: true, profileCLI: fake, exportJSON: ProfileFixtures.staticJSON)
+        let engine = fixture.engine(for: fixture.first)
+        try await engine.saveConfiguration(fixture.configuration)
+        guard case let .s3(current) = fixture.configuration.target else { return XCTFail("expected S3") }
+        let emptyManual = CloudConfiguration(
+            target: .s3(S3CloudTarget(
+                endpoint: current.endpoint, region: current.region, bucket: current.bucket,
+                objectKey: current.objectKey, accessKeyID: "", secretAccessKey: "",
+                pathStyle: current.pathStyle, allowHTTP: current.allowHTTP
+            )),
+            encryption: fixture.configuration.encryption
+        )
+        await XCTAssertThrowsErrorAsync(try await engine.saveConfiguration(emptyManual)) { error in
+            guard case PandaError.invalid(let message) = error else {
+                return XCTFail("expected validation error")
+            }
+            XCTAssertEqual(message, "请输入有效的 S3 访问凭据。")
+        }
+        let keyedManual = CloudConfiguration(
+            target: .s3(S3CloudTarget(
+                endpoint: current.endpoint, region: current.region, bucket: current.bucket,
+                objectKey: current.objectKey, accessKeyID: "AKIAKEY123", secretAccessKey: "secret-value",
+                pathStyle: current.pathStyle, allowHTTP: current.allowHTTP
+            )),
+            encryption: fixture.configuration.encryption
+        )
+        try await engine.saveConfiguration(keyedManual)
+        guard case let .s3(saved) = try await engine.configuration()?.target,
+              case let .accessKey(key, secret) = saved.authentication else {
+            return XCTFail("expected manual keys saved")
+        }
+        XCTAssertEqual(key, "AKIAKEY123")
+        XCTAssertEqual(secret, "secret-value")
+    }
+
+    func testS3ProfileFirstBindingRequiresAChoiceForChangedAndPreviouslyDeletedNames() async throws {
+        let fake = try FakeAWSCLI()
+        try fake.setExportResponse(profile: "static", stdout: ProfileFixtures.staticJSON, stderr: "", exitCode: 0)
+        let fixture = try Fixture(useS3: true, profileCLI: fake, exportJSON: ProfileFixtures.staticJSON)
+        let shared = server("shared")
+        let deleted = server("deleted")
+        try fixture.first.save(registry([shared, deleted]), replacing: Registry())
+        let (firstEngine, secondEngine) = try await fixture.connect()
+        _ = try await firstEngine.synchronize()
+        try fixture.first.save(registry([shared]), replacing: registry([shared, deleted]))
+        _ = try await firstEngine.synchronize()
+
+        let local = server("shared", notes: "offline local edit")
+        let unrelated = server("additional")
+        try fixture.second.save(registry([local, deleted, unrelated]), replacing: Registry())
+        let result = try await secondEngine.synchronize()
+        guard case let .conflicts(preview) = result else { return XCTFail("Expected conflicts") }
+        XCTAssertEqual(preview.conflicts.map(\.id), ["deleted", "shared"])
+        XCTAssertNil(preview.conflicts.first?.remote)
+        XCTAssertThrowsError(try preview.resolve(choices: ["deleted": .remote]))
+        XCTAssertEqual(try fixture.second.load(), registry([local, deleted, unrelated]))
+
+        let resolution = try preview.resolve(choices: ["deleted": .remote, "shared": .local])
+        _ = try await secondEngine.synchronize(resolution: resolution)
+        _ = try await firstEngine.synchronize()
+        XCTAssertEqual(Set(try fixture.first.load().servers.map(\.id)), ["shared", "additional"])
+        XCTAssertEqual(try fixture.first.load().servers.first, local)
+    }
+
+    func testS3ProfileSnapshotCreateListAndPreviewSmoke() async throws {
+        let fake = try FakeAWSCLI()
+        try fake.setExportResponse(profile: "static", stdout: ProfileFixtures.staticJSON, stderr: "", exitCode: 0)
+        let fixture = try Fixture(useS3: true, profileCLI: fake, exportJSON: ProfileFixtures.staticJSON)
+        let original = server("shared")
+        try fixture.first.save(registry([original]), replacing: Registry())
+        let (firstEngine, secondEngine) = try await fixture.connect()
+        _ = try await firstEngine.synchronize()
+        _ = try await secondEngine.synchronize()
+
+        let sawSignedList = EngineFlagBox()
+        await fixture.service.trackAuthorization { request in
+            guard request.httpMethod == "GET", request.url?.query?.contains("list-type=2") == true else { return }
+            sawSignedList.value = true
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("AKIAFAKESTATIC") ?? false)
+        }
+        let snapshot = try await firstEngine.createSnapshot(note: nil, sourceDevice: "Mac One")
+        let listed = try await firstEngine.listSnapshots()
+        XCTAssertEqual(listed.map(\.id), [snapshot.id])
+        XCTAssertTrue(sawSignedList.value)
+        let preview = try await firstEngine.previewSnapshot(snapshot.id)
+        XCTAssertEqual(preview.changes.map(\.id), [original.id])
+    }
+
+    func testProfileSecretsDoNotPersistUnderStoreAfterSync() async throws {
+        let literals = ProfileFixtures.secretLiterals
+        let fake = try FakeAWSCLI()
+        try fake.setExportResponse(profile: "static", stdout: ProfileFixtures.staticJSON, stderr: "", exitCode: 0)
+        let fixture = try Fixture(useS3: true, profileCLI: fake, exportJSON: ProfileFixtures.staticJSON)
+        try fixture.first.save(registry([server("x")]), replacing: Registry())
+        let (firstEngine, _) = try await fixture.connect()
+        _ = try await firstEngine.synchronize()
+        for store in [fixture.first.directory, fixture.second.directory] {
+            try assertNoLiterals(in: store, forbidden: literals)
+        }
+
+        await fixture.service.failMainRead(after: 0, status: 403)
+        var httpFailure: Error?
+        do {
+            _ = try await firstEngine.synchronize()
+            XCTFail("expected remote failure")
+        } catch {
+            httpFailure = error
+        }
+        let httpText = (httpFailure as? LocalizedError)?.errorDescription ?? ""
+        for literal in literals { XCTAssertFalse(httpText.contains(literal)) }
+
+        let ssoFake = try FakeAWSCLI()
+        let ssoStderr = "aws: [ERROR]: Error when retrieving token from sso: Token has expired and refresh failed\n"
+        try ssoFake.setExportResponse(profile: "sso-expired", stderr: ssoStderr, exitCode: 255)
+        let ssoFixture = try Fixture(useS3: true, profileCLI: ssoFake, profileName: "sso-expired")
+        let ssoEngine = ssoFixture.engine(for: ssoFixture.first)
+        try await ssoEngine.saveConfiguration(ssoFixture.configuration)
+        var cliFailure: Error?
+        do {
+            _ = try await ssoEngine.synchronize()
+            XCTFail("expected CLI failure")
+        } catch {
+            cliFailure = error
+        }
+        let cliText = (cliFailure as? LocalizedError)?.errorDescription ?? ""
+        for literal in literals { XCTAssertFalse(cliText.contains(literal)) }
+    }
+}
+
+private enum ProfileFixtures {
+    static let staticJSON = """
+        {"Version":1,"AccessKeyId":"AKIAFAKESTATIC","SecretAccessKey":"fakesecretstatic"}
+        """
+    static let tokenJSON = """
+        {"Version":1,"AccessKeyId":"ASIAFAKETOKEN","SecretAccessKey":"fakesecrettoken","SessionToken":"faketokenvalue"}
+        """
+    static let temporaryJSON = """
+        {"Version":1,"AccessKeyId":"ASIAFAKEPROC","SecretAccessKey":"fakesecretproc","SessionToken":"faketokenproc","Expiration":"2030-01-01T00:00:00+00:00"}
+        """
+    static let secretLiterals = [
+        "AKIAFAKESTATIC", "fakesecretstatic", "ASIAFAKETOKEN", "fakesecrettoken", "faketokenvalue",
+        "ASIAFAKEPROC", "fakesecretproc", "faketokenproc"
+    ]
+}
+
+private func assertNoLiterals(in root: URL, forbidden: [String]) throws {
+    guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else { return }
+    for case let url as URL in enumerator where url.hasDirectoryPath == false {
+        let text = try String(contentsOf: url)
+        for literal in forbidden {
+            XCTAssertFalse(text.contains(literal), "found \(literal) in \(url.lastPathComponent)")
+        }
+    }
 }
 
 private final class Fixture {
@@ -706,13 +1062,27 @@ private final class Fixture {
     var first: RegistryStore { RegistryStore(directory: directory.appendingPathComponent("first")) }
     var second: RegistryStore { RegistryStore(directory: directory.appendingPathComponent("second")) }
 
-    init(useS3: Bool = false) throws {
+    init(
+        useS3: Bool = false, profileCLI: FakeAWSCLI? = nil,
+        profileName: String = "static", exportJSON: String? = nil
+    ) throws {
         let target: CloudTarget
         if useS3 {
-            target = .s3(S3CloudTarget(
-                endpoint: "https://s3.example.invalid", region: "us-east-1", bucket: "panda-bucket", objectKey: "registry.json",
-                accessKeyID: "example-access-key", secretAccessKey: "example-secret"
-            ))
+            if let profileCLI {
+                if let exportJSON {
+                    try profileCLI.setExportResponse(profile: profileName, stdout: exportJSON, stderr: "", exitCode: 0)
+                }
+                target = .s3(S3CloudTarget(
+                    endpoint: "https://s3.example.invalid", region: "us-east-1", bucket: "panda-bucket",
+                    objectKey: "registry.json",
+                    authentication: .awsProfile(name: profileName, cliPath: profileCLI.executable.path)
+                ))
+            } else {
+                target = .s3(S3CloudTarget(
+                    endpoint: "https://s3.example.invalid", region: "us-east-1", bucket: "panda-bucket", objectKey: "registry.json",
+                    accessKeyID: "example-access-key", secretAccessKey: "example-secret"
+                ))
+            }
         } else {
             target = .webDAV(WebDAVCloudTarget(
                 endpoint: "https://dav.example.invalid", objectKey: "registry.json", username: "name", password: "credential"
@@ -737,25 +1107,41 @@ private final class Fixture {
     }
 }
 
+private final class EngineFlagBox: @unchecked Sendable {
+    var value = false
+}
+
 private actor CloudEngineTestService {
     private struct StoredObject {
         let data: Data
         let etag: String
     }
 
+    private var authHook: (@Sendable (URLRequest) -> Void)?
     private var objects = [String: StoredObject]()
     private var version = 0
     private var writeHook: (@Sendable () async throws -> Void)?
     private var unsupportedHook: (@Sendable () async throws -> Void)?
     private var mainReadsBeforeFailure: Int?
+    private var mainReadFailureStatus = 503
+    private var mainObjectPutCount = 0
     private var ignoresWriteConditions = false
     private var readHook: (@Sendable () async throws -> Void)?
+
+    func trackAuthorization(_ hook: @escaping @Sendable (URLRequest) -> Void) { authHook = hook }
 
     func interceptNextMainWrite(_ hook: @escaping @Sendable () async throws -> Void) { writeHook = hook }
 
     func rejectNextConditionalWrite(_ hook: @escaping @Sendable () async throws -> Void) { unsupportedHook = hook }
 
-    func failMainRead(after count: Int) { mainReadsBeforeFailure = count }
+    func failMainRead(after count: Int, status: Int = 503) {
+        mainReadsBeforeFailure = count
+        mainReadFailureStatus = status
+    }
+
+    func resetMainObjectPutCount() { mainObjectPutCount = 0 }
+
+    func recordedMainObjectPuts() -> Int { mainObjectPutCount }
 
     func ignoreWriteConditionsAndInterceptRead(_ hook: @escaping @Sendable () async throws -> Void) {
         ignoresWriteConditions = true
@@ -778,6 +1164,7 @@ private actor CloudEngineTestService {
     }
 
     func execute(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        authHook?(request)
         let url = try XCTUnwrap(request.url)
         let path = url.path
         func response(_ status: Int, data: Data = Data(), headers: [String: String] = [:]) throws -> (Data, HTTPURLResponse) {
@@ -785,10 +1172,25 @@ private actor CloudEngineTestService {
         }
         switch request.httpMethod {
         case "GET":
+            if let query = url.query, query.contains("list-type=2") {
+                let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                let prefix = components?.queryItems?.first { $0.name == "prefix" }?.value ?? ""
+                let bucketPrefix = path.hasSuffix("/") ? path : path + "/"
+                let keys = objects.keys.filter { key in
+                    key.hasPrefix(bucketPrefix) && String(key.dropFirst(bucketPrefix.count)).hasPrefix(prefix)
+                }
+                let body = """
+                    <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+                      <IsTruncated>false</IsTruncated>
+                    \(keys.map { "<Contents><Key>\(String($0.dropFirst(bucketPrefix.count)))</Key></Contents>" }.joined(separator: "\n"))
+                    </ListBucketResult>
+                    """
+                return try response(200, data: Data(body.utf8))
+            }
             if path.hasSuffix("/registry.json"), let count = mainReadsBeforeFailure {
                 if count == 0 {
                     mainReadsBeforeFailure = nil
-                    return try response(503)
+                    return try response(mainReadFailureStatus)
                 }
                 mainReadsBeforeFailure = count - 1
             }
@@ -799,9 +1201,17 @@ private actor CloudEngineTestService {
             }
             return try response(200, data: object.data, headers: ["ETag": object.etag])
         case "HEAD":
-            guard let object = objects[path] else { return try response(404) }
-            return try response(200, headers: ["ETag": object.etag, "Content-Length": String(object.data.count)])
+            if let object = objects[path] {
+                return try response(200, headers: ["ETag": object.etag, "Content-Length": String(object.data.count)])
+            }
+            if objects.keys.contains(where: { $0.hasPrefix(path + "/") }) {
+                return try response(200)
+            }
+            return try response(404)
         case "PUT":
+            if path.hasSuffix("/registry.json") {
+                mainObjectPutCount += 1
+            }
             if path.hasSuffix("/registry.json"), let hook = writeHook {
                 writeHook = nil
                 try await hook()

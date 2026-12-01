@@ -48,6 +48,14 @@ MCP 目录和 Profile 与加密远端存储目标之间的双向同步。
 
 本机上次成功云端同步时确认的目录和 Profile 状态，用于判断两端各自做了哪些变更。
 
+### 手动密钥认证（Access Key Authentication）
+
+S3 兼容目标在 App 配置中保存 Access Key ID 与 Secret Access Key 进行服务端认证的方式。
+
+### 本机 AWS Profile 认证（AWS Profile Authentication）
+
+S3 兼容目标复用本机 AWS CLI 指定 profile 的凭证，而不在 App 配置中保存 S3 访问密钥的方式。
+
 ### 删除墓碑（Deletion Tombstone）
 
 已删除 MCP 条目或 Profile 的标识及其删除修订，用于向其他设备传播删除。
