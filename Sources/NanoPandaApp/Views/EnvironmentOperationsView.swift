@@ -1,3 +1,4 @@
+import AppKit
 import NanoPandaCore
 import SwiftUI
 
@@ -21,13 +22,16 @@ struct EnvironmentPreviewSheet: View {
             EnvironmentOperationHeader(title: "预览并应用", environment: environment, profile: plan?.profile ?? state.profile(for: environment))
             if let result {
                 ScrollView { EnvironmentResultsList(result: result) }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let plan, let change {
                 HStack(alignment: .top, spacing: Gap.md) {
                     toolList(plan)
                     VStack(alignment: .leading, spacing: Gap.sm) {
-                        Text(change.path).font(WorkspaceStyle.mono).textSelection(.enabled)
-                        if let error = change.error { EnvironmentOperationError(message: error) }
+                        configHeader(change)
+                        if change.createsFile {
+                            Label("应用时将创建此文件。恢复备份可回到文件尚未创建的状态。", systemImage: "doc.badge.plus")
+                                .font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.greenInk)
+                        }
                         if !change.removedIDs.isEmpty {
                             Text("将移除 " + change.removedIDs.joined(separator: "、"))
                                 .foregroundStyle(WorkspaceStyle.amberInk)
@@ -38,7 +42,7 @@ struct EnvironmentPreviewSheet: View {
                         ForEach(Array(change.warnings.enumerated()), id: \.offset) { _, warning in
                             Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(WorkspaceStyle.amberInk)
                         }
-                        DiffView(diff: change.diff)
+                        previewDetail(change)
                             .clipShape(RoundedRectangle(cornerRadius: Corner.base))
                             .overlay { RoundedRectangle(cornerRadius: Corner.base).strokeBorder(WorkspaceStyle.border) }
                     }
@@ -46,7 +50,10 @@ struct EnvironmentPreviewSheet: View {
             } else if busy {
                 ProgressView("正在读取环境配置…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ContentUnavailableView("暂无文件预览", systemImage: "doc.text.magnifyingglass")
+                ContentUnavailableView(
+                    plan == nil ? "暂无文件预览" : "此环境未启用工具",
+                    systemImage: plan == nil ? "doc.text.magnifyingglass" : "wrench.and.screwdriver"
+                )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             if let error { EnvironmentOperationError(message: error) }
@@ -63,8 +70,8 @@ struct EnvironmentPreviewSheet: View {
             VStack(spacing: Gap.xs) {
                 ForEach(plan.tools) { change in
                     WorkspaceSelectionRow(
-                        title: change.tool.title, detail: change.status.rawValue,
-                        symbol: change.conflicts.isEmpty ? "doc.text" : "exclamationmark.triangle",
+                        title: change.tool.title, detail: change.createsFile ? "将创建文件" : change.status.rawValue,
+                        symbol: toolSymbol(change),
                         selected: self.change?.tool == change.tool
                     ) { selectedTool = change.tool }
                 }
@@ -72,6 +79,67 @@ struct EnvironmentPreviewSheet: View {
         }
         .workspaceCard(padding: Gap.sm)
         .frame(width: 190)
+    }
+
+    private func toolSymbol(_ change: EnvironmentToolChange) -> String {
+        if change.error != nil || !change.conflicts.isEmpty { return "exclamationmark.triangle" }
+        return change.createsFile ? "doc.badge.plus" : "doc.text"
+    }
+
+    private func configHeader(_ change: EnvironmentToolChange) -> some View {
+        HStack(spacing: Gap.sm) {
+            Text(change.path).font(WorkspaceStyle.mono).foregroundStyle(WorkspaceStyle.secondary)
+                .lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(change.path)
+            Spacer(minLength: 0)
+            if change.error != nil, environment.target == .local, change.path.hasPrefix("/"),
+               FileManager.default.fileExists(atPath: change.path) {
+                Button("在访达显示", systemImage: "folder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: change.path)])
+                }
+                .buttonStyle(WorkspaceButton(kind: .quiet))
+                .disabled(busy)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func previewDetail(_ change: EnvironmentToolChange) -> some View {
+        if let error = change.error {
+            ContentUnavailableView {
+                Label("无法预览配置", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(WorkspaceStyle.amberInk)
+            } description: {
+                VStack(spacing: Gap.xs) {
+                    EnvironmentOperationError(message: error)
+                    Text(change.requiresReconciliation
+                         ? "请重新连接并核对上次的写入状态。"
+                         : "检查配置文件的格式和访问权限，然后重新预览。")
+                        .foregroundStyle(WorkspaceStyle.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(WorkspaceStyle.inset)
+        } else if change.diff.isEmpty && change.conflicts.contains(where: { !previewed.contains($0) }) {
+            ContentUnavailableView(
+                "可核对配置冲突", systemImage: "exclamationmark.triangle",
+                description: Text("如需覆盖或移除这些条目，请勾选对应选项并更新预览。")
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            DiffView(diff: change.diff)
+        }
+    }
+
+    private var previewSummary: String? {
+        if confirmed != previewed { return "冲突选择已变更。请更新预览。" }
+        guard let plan, !plan.tools.isEmpty else { return nil }
+        let created = plan.tools.filter(\.createsFile).count
+        let updated = plan.changeCount - created
+        if created > 0 && updated > 0 { return "将创建 \(created) 个文件，更新 \(updated) 个文件" }
+        if created > 0 { return "将创建 \(created) 个文件" }
+        if updated > 0 { return "将更新 \(updated) 个文件" }
+        if plan.canApply { return "将更新同步记录" }
+        return "没有待写入的文件"
     }
 
     private func conflictChoices(_ conflicts: [EnvironmentConflict]) -> some View {
@@ -96,8 +164,17 @@ struct EnvironmentPreviewSheet: View {
         HStack(spacing: Gap.sm) {
             if busy { ProgressView().controlSize(.small) }
             if result == nil {
-                Text(confirmed != previewed ? "冲突选择已变更。请更新预览。" : "\(plan?.changeCount ?? 0) 个文件有变更")
-                    .foregroundStyle(WorkspaceStyle.muted)
+                VStack(alignment: .leading, spacing: Gap.xs) {
+                    let failed = plan?.tools.filter { $0.error != nil }.map(\.tool.title) ?? []
+                    if !failed.isEmpty {
+                        Label("应用已暂停：\(failed.joined(separator: "、"))", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(WorkspaceStyle.amberInk)
+                    }
+                    if let previewSummary {
+                        Text(previewSummary).foregroundStyle(WorkspaceStyle.muted)
+                    }
+                }
+                .font(WorkspaceStyle.small)
             }
             Spacer()
             Button(result == nil ? "关闭" : "完成") { state.sheet = nil }
@@ -114,9 +191,11 @@ struct EnvironmentPreviewSheet: View {
                     Task { await load(refresh: confirmed == previewed) }
                 }
                 .buttonStyle(WorkspaceButton()).disabled(busy)
-                Button("备份并应用") { Task { await apply() } }
-                    .buttonStyle(WorkspaceButton(kind: .primary))
-                    .disabled(busy || confirmed != previewed || plan?.canApply != true)
+                Button(plan?.canApply == true && plan?.changeCount == 0 ? "更新同步记录" : "备份并应用") {
+                    Task { await apply() }
+                }
+                .buttonStyle(WorkspaceButton(kind: .primary))
+                .disabled(busy || confirmed != previewed || plan?.canApply != true)
             }
         }
     }
@@ -141,8 +220,9 @@ struct EnvironmentPreviewSheet: View {
             if currentChoices != choices {
                 error = "目标文件或所选 Profile 已变化。请重新核对冲突。"
             }
-            if selectedTool == nil {
-                selectedTool = (updated.tools.first { $0.hasChanges || !$0.conflicts.isEmpty || $0.error != nil } ??
+            if !updated.tools.contains(where: { $0.tool == selectedTool }) {
+                selectedTool = (updated.tools.first { $0.error != nil } ??
+                                updated.tools.first { $0.hasChanges || !$0.conflicts.isEmpty } ??
                                 updated.tools.first)?.tool
             }
         } catch {
@@ -430,7 +510,9 @@ struct EnvironmentOperationHeader: View {
             Text(title).font(WorkspaceStyle.headline)
             HStack(spacing: Gap.md) {
                 Label(environment.name, systemImage: environment.target.workspaceSymbol)
-                Text(environment.target.workspaceLabel).font(WorkspaceStyle.mono)
+                if environment.name != environment.target.workspaceLabel {
+                    Text(environment.target.workspaceLabel).font(WorkspaceStyle.mono)
+                }
                 if let profile { Label(profile.name, systemImage: "square.stack") }
             }
             .foregroundStyle(WorkspaceStyle.secondary).textSelection(.enabled)

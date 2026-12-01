@@ -65,10 +65,35 @@ final class EnvironmentSyncTests: XCTestCase {
         XCTAssertEqual(try AgentAdapter(.cursor).read(Data(contentsOf: config)).map(\.id), ["independent"])
     }
 
+    func testPreviewDistinguishesCreationFromUpdatesWhileAnInvalidFileBlocksApply() throws {
+        let fixture = try Fixture(tools: [.antigravity, .codex, .cursor])
+        let invalid = fixture.config(.antigravity)
+        let invalidData = Data("invalid JSON".utf8)
+        try write(invalidData, to: invalid)
+        try write(Data("{}".utf8), to: fixture.config(.cursor))
+
+        let preview = try fixture.engine.preview(fixture.registry, environmentID: fixture.environment.id)
+        XCTAssertEqual(preview.tools.filter(\.createsFile).map(\.tool), [.codex])
+        XCTAssertEqual(preview.tools.filter { $0.hasChanges && !$0.createsFile }.map(\.tool), [.cursor])
+        XCTAssertEqual(preview.tools.filter { $0.error != nil }.map(\.tool), [.antigravity])
+        XCTAssertFalse(preview.canApply)
+        XCTAssertThrowsError(try fixture.engine.apply(preview))
+        XCTAssertEqual(try Data(contentsOf: invalid), invalidData)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.config(.codex).path))
+
+        try write(Data("{}".utf8), to: invalid)
+        let repaired = try fixture.engine.preview(fixture.registry, environmentID: fixture.environment.id)
+        XCTAssertTrue(repaired.canApply)
+        XCTAssertEqual(repaired.changeCount, 3)
+    }
+
     func testRestoreOriginalAbsenceAndResistDestinationChanges() throws {
         let fixture = try Fixture()
         let config = fixture.config(.cursor)
-        _ = try fixture.engine.apply(fixture.engine.preview(fixture.registry, environmentID: fixture.environment.id))
+        let preview = try fixture.engine.preview(fixture.registry, environmentID: fixture.environment.id)
+        XCTAssertEqual(preview.tools.filter(\.createsFile).map(\.tool), [.cursor])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: config.path))
+        _ = try fixture.engine.apply(preview)
         let snapshot = try XCTUnwrap(fixture.engine.backups(environmentID: fixture.environment.id).first)
         XCTAssertEqual(snapshot.target, .local)
         XCTAssertFalse(snapshot.existed)

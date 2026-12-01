@@ -32,6 +32,7 @@ public struct EnvironmentToolChange: Identifiable, Sendable {
     public let requiresReconciliation: Bool
     public var id: ToolID { tool }
     public var hasChanges: Bool { mutation.map { $0.before != $0.after } ?? false }
+    public var createsFile: Bool { mutation.map { $0.before.data == nil && $0.after.data != nil } ?? false }
 
     fileprivate let mutation: EnvironmentMutation?
 }
