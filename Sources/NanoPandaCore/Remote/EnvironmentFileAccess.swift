@@ -349,6 +349,9 @@ private extension SystemEnvironmentFileAccess {
             codex)
                 case "${CODEX_HOME:-}" in /*) file="$CODEX_HOME/config.toml" ;; esac
                 ;;
+            pi)
+                case "${PI_CODING_AGENT_DIR:-}" in /*) file="$PI_CODING_AGENT_DIR/mcp.json" ;; esac
+                ;;
             openCode)
                 case "${XDG_CONFIG_HOME:-}" in
                     /*) config="$XDG_CONFIG_HOME/opencode" ;;

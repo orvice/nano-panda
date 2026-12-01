@@ -547,7 +547,7 @@ struct WindowDragArea: NSViewRepresentable {
 // MARK: 领域扩展
 
 extension ToolID {
-    static let workspaceOrder: [ToolID] = [.claudeCode, .codex, .antigravity, .cursor, .windsurf, .claudeDesktop, .geminiCLI, .openCode]
+    static let workspaceOrder: [ToolID] = [.claudeCode, .codex, .antigravity, .cursor, .claudeDesktop, .geminiCLI, .openCode, .pi]
 
     var formatLabel: String {
         switch self {
@@ -564,10 +564,11 @@ extension ToolID {
         case .codex: return "Codex"
         case .antigravity: return "AntiG"
         case .cursor: return "Cursor"
-        case .windsurf: return "Windsurf"
         case .claudeDesktop: return "Desktop"
         case .geminiCLI: return "Gemini"
         case .openCode: return "OpenCode"
+        case .pi: return "Pi"
+        case .windsurf: return "Windsurf"
         }
     }
 }

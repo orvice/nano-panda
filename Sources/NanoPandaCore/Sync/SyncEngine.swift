@@ -168,6 +168,9 @@ public struct SyncEngine {
         if tool == .codex, let codexHome = environment["CODEX_HOME"], codexHome.hasPrefix("/") {
             return URL(fileURLWithPath: codexHome).appendingPathComponent("config.toml")
         }
+        if tool == .pi, let agentDirectory = environment["PI_CODING_AGENT_DIR"], agentDirectory.hasPrefix("/") {
+            return URL(fileURLWithPath: agentDirectory).appendingPathComponent("mcp.json")
+        }
         if tool == .openCode, let override = environment["OPENCODE_CONFIG"], override.hasPrefix("/") {
             return URL(fileURLWithPath: override)
         }

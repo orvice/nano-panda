@@ -11,9 +11,10 @@ enum ToolInstallation {
         case .antigravity: (appName, command) = ("Antigravity", "antigravity")
         case .claudeDesktop: (appName, command) = ("Claude", nil)
         case .cursor: (appName, command) = ("Cursor", "cursor")
-        case .windsurf: (appName, command) = ("Windsurf", "windsurf")
         case .geminiCLI: (appName, command) = (nil, "gemini")
         case .openCode: (appName, command) = ("OpenCode", "opencode")
+        case .pi: (appName, command) = (nil, "pi")
+        case .windsurf: (appName, command) = (nil, nil)
         }
 
         let files = FileManager.default

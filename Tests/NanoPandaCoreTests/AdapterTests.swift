@@ -57,6 +57,74 @@ final class AdapterTests: XCTestCase {
         XCTAssertEqual(read.first { $0.id == "local" }?.transport, entry.transport)
     }
 
+    func testPiReadsDocumentedEntriesAndRejectsSSE() throws {
+        XCTAssertEqual(ToolID.pi.relativePath, ".pi/agent/mcp.json")
+        let input = Data("""
+        {"mcpServers":{
+          "local":{"type":"stdio","command":"npx","args":["-y","pkg"],"env":{"A":"${B}"},"cwd":"~/work","timeout":20},
+          "remote":{"type":"streamable-http","url":"https://example.invalid/mcp","headers":{"Authorization":"Bearer ${T}"},
+                    "oauth":{"clientId":"id"},"exposure":"direct"},
+          "off":{"command":"node","enabled":false},
+          "legacy":{"type":"sse","url":"https://example.invalid/sse"}
+        }}
+        """.utf8)
+        let inventory = try AgentAdapter(.pi).inventory(input)
+        XCTAssertEqual(inventory.servers.map(\.id), ["local", "remote", "off"])
+        XCTAssertEqual(inventory.issues.count, 1)
+        XCTAssertTrue(inventory.issues[0].hasPrefix("legacy"))
+        let local = try XCTUnwrap(inventory.servers.first { $0.id == "local" })
+        XCTAssertEqual(local.transport, .stdio(command: "npx", args: ["-y", "pkg"], env: ["A": "${B}"]))
+        XCTAssertEqual(local.perToolOverrides[.pi]?.fields["cwd"], .string("~/work"))
+        XCTAssertEqual(local.perToolOverrides[.pi]?.fields["timeout"], .integer(20))
+        let remote = try XCTUnwrap(inventory.servers.first { $0.id == "remote" })
+        XCTAssertEqual(remote.transport, .http(url: "https://example.invalid/mcp", headers: ["Authorization": "Bearer ${T}"], bearerTokenEnvVar: nil))
+        XCTAssertNotNil(remote.perToolOverrides[.pi]?.fields["oauth"])
+        XCTAssertEqual(inventory.servers.first { $0.id == "off" }?.enabledTools, [])
+        XCTAssertThrowsError(try AgentAdapter(.pi).read(input))
+    }
+
+    func testPiMergeKeepsUnrelatedConfigurationAndWritesMCPServers() throws {
+        let adapter = AgentAdapter(.pi)
+        let input = Data(#"{"autoEnableCodemode":false,"mcpServers":{"remote":{"type":"stdio","command":"node","cwd":"~/work","timeout":20},"other":{"url":"https://other.invalid/mcp","exposure":"direct"}}}"#.utf8)
+        let entry = MCPServer(
+            id: "remote", transport: .http(url: "https://example.invalid/mcp", headers: [:], bearerTokenEnvVar: nil),
+            perToolOverrides: [.pi: ServerOverride(fields: ["cwd": .string("~/work"), "timeout": .integer(20)])]
+        )
+        let added = MCPServer(id: "added", transport: .stdio(command: "uvx", args: ["tool"], env: [:]))
+        let output = try XCTUnwrap(adapter.merge(input, servers: [entry, added], removing: []))
+        let text = String(decoding: output, as: UTF8.self)
+        XCTAssertTrue(text.contains(#""autoEnableCodemode":false"#))
+        XCTAssertTrue(text.contains(#""other":{"url":"https://other.invalid/mcp","exposure":"direct"}"#))
+        XCTAssertTrue(text.contains(#""timeout":20"#))
+        XCTAssertFalse(text.contains(#""command":"node""#))
+        XCTAssertFalse(text.contains(#""type""#))
+        let read = try adapter.read(output)
+        XCTAssertEqual(read.first { $0.id == "remote" }?.transport, entry.transport)
+        XCTAssertEqual(read.first { $0.id == "added" }?.transport, added.transport)
+        XCTAssertEqual(try adapter.merge(output, servers: [entry, added], removing: []), output)
+
+        let created = try XCTUnwrap(adapter.merge(nil, servers: [added], removing: []))
+        XCTAssertTrue(String(decoding: created, as: UTF8.self).contains(#""mcpServers""#))
+        XCTAssertEqual(adapter.warnings(for: MCPServer(id: "events", transport: .sse(url: "https://example.invalid/sse", headers: [:]))).count, 1)
+    }
+
+    func testExistingDataThatReferencesWindsurfStillDecodesAndRoundTrips() throws {
+        XCTAssertFalse(ToolID.allCases.contains(.windsurf))
+        var registry = Registry()
+        registry.servers = [MCPServer(
+            id: "legacy", transport: .stdio(command: "node", args: [], env: [:]), enabledTools: [.windsurf, .cursor],
+            perToolOverrides: [.windsurf: ServerOverride(fields: ["serverUrl": .string("https://example.invalid")])]
+        )]
+        registry.customPaths[.windsurf] = "~/windsurf.json"
+        registry.environments[0].enabledTools = [.windsurf, .pi]
+        registry.environments[0].customPaths = [.windsurf: "~/windsurf.json"]
+        registry.receipts[.windsurf] = SyncReceipt(path: "/tmp/windsurf.json", digest: nil, managedIDs: ["legacy"])
+
+        let data = try JSONEncoder().encode(registry)
+        XCTAssertEqual(try JSONDecoder().decode(Registry.self, from: data), registry)
+        XCTAssertEqual(try JSONDecoder().decode([ToolID].self, from: Data(#"["windsurf","pi"]"#.utf8)), [.windsurf, .pi])
+    }
+
     func testOpenCodeV1AndV2PreserveCommentsAndEnableFlags() throws {
         let adapter = AgentAdapter(.openCode)
         let v1 = """

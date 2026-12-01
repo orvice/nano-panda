@@ -13,8 +13,9 @@ public struct AgentAdapter {
         switch tool {
         case .openCode: return ["type", "command", "environment", "url", "headers", "enabled", "disabled"]
         case .geminiCLI: return ["command", "args", "env", "httpUrl", "url", "headers"]
-        case .antigravity, .windsurf: return ["command", "args", "env", "serverUrl", "url", "headers"]
+        case .antigravity: return ["command", "args", "env", "serverUrl", "url", "headers"]
         case .claudeCode: return ["type", "command", "args", "env", "url", "headers"]
+        case .pi: return ["type", "command", "args", "env", "url", "headers", "enabled"]
         default: return ["command", "args", "env", "url", "headers"]
         }
     }
@@ -141,7 +142,7 @@ public struct AgentAdapter {
         if tool == .claudeDesktop && server.transport.isRemote {
             warnings.append("Claude Desktop 的本地配置可能无法启动远程 MCP「\(server.id)」。")
         }
-        if case .sse = server.transport, [.codex, .openCode, .cursor, .windsurf, .antigravity, .claudeDesktop].contains(tool) {
+        if case .sse = server.transport, [.codex, .openCode, .cursor, .antigravity, .claudeDesktop, .pi].contains(tool) {
             warnings.append("\(tool.title) 的映射无法保留「\(server.id)」的 SSE 类型。")
         }
         if case let .http(_, _, token?) = server.transport, !token.isEmpty, tool != .codex {
@@ -182,9 +183,12 @@ public struct AgentAdapter {
             return map
         }
 
-        let mode = tool == .claudeCode || tool == .openCode ? try string("type") : nil
+        let mode = tool == .claudeCode || tool == .openCode || tool == .pi ? try string("type") : nil
+        if tool == .pi, let mode, !["stdio", "http", "streamable-http"].contains(mode) {
+            throw PandaError.invalid(mode == "sse" ? "Pi 不支持 SSE 传输。" : "Pi 不支持类型「\(mode)」。")
+        }
         let transport: Transport
-        let remote = mode == "remote" || mode == "http" || mode == "sse"
+        let remote = mode == "remote" || mode == "http" || mode == "streamable-http" || mode == "sse"
         if !remote, let command = fields["command"] {
             if tool == .openCode {
                 guard let parts = command.strings, let program = parts.first else {
@@ -201,7 +205,7 @@ public struct AgentAdapter {
             let urlKey: String
             switch tool {
             case .geminiCLI: urlKey = fields["httpUrl"] != nil ? "httpUrl" : "url"
-            case .antigravity, .windsurf: urlKey = fields["serverUrl"] != nil ? "serverUrl" : "url"
+            case .antigravity: urlKey = fields["serverUrl"] != nil ? "serverUrl" : "url"
             default: urlKey = "url"
             }
             guard let url = try string(urlKey) else { throw PandaError.invalid("缺少 command 或远程 URL。") }
@@ -215,7 +219,7 @@ public struct AgentAdapter {
         }
 
         let enabled = nestedOpenCode ? fields["disabled"] != .bool(true)
-            : (tool == .codex || tool == .openCode ? fields["enabled"] != .bool(false) : true)
+            : (tool == .codex || tool == .openCode || tool == .pi ? fields["enabled"] != .bool(false) : true)
         let known = tool == .codex ? Self.codexFields : jsonFields
         let extra = fields.filter { !known.contains($0.key) }
         let overrides = extra.isEmpty ? [:] : [tool: ServerOverride(fields: extra)]
@@ -252,7 +256,7 @@ public struct AgentAdapter {
     private func addRemote(_ url: String, headers: [String: String], sse: Bool, into fields: inout [String: ConfigValue]) {
         let key: String
         switch tool {
-        case .antigravity, .windsurf: key = "serverUrl"
+        case .antigravity: key = "serverUrl"
         case .geminiCLI: key = sse ? "url" : "httpUrl"
         default: key = "url"
         }

@@ -131,6 +131,49 @@ final class SyncTests: XCTestCase {
         XCTAssertThrowsError(try discovery.importing(["collision": .skip], into: empty))
     }
 
+    func testPiIsImportedAndAppliedToItsUserConfigWhilePreservingUnrelatedSettings() throws {
+        XCTAssertEqual(engine.path(for: .pi, in: Registry()).path, temporary.appendingPathComponent("home/.pi/agent/mcp.json").path)
+        let original = #"{"autoEnableCodemode":false,"mcpServers":{"docs":{"url":"https://example.invalid/mcp","timeout":30},"off":{"command":"node","enabled":false}}}"#
+        let url = try write(original, to: .pi)
+
+        let discovery = engine.discover(Registry())
+        XCTAssertEqual(discovery.groups.map(\.id), ["docs", "off"])
+        XCTAssertTrue(discovery.issues.isEmpty)
+        let imported = try discovery.importing(["docs": .source(.pi), "off": .source(.pi)], into: Registry())
+        XCTAssertEqual(imported.servers.first { $0.id == "docs" }?.enabledTools, [.pi])
+        XCTAssertEqual(imported.servers.first { $0.id == "docs" }?.perToolOverrides[.pi]?.fields["timeout"], .integer(30))
+        XCTAssertEqual(imported.servers.first { $0.id == "off" }?.enabledTools, [])
+
+        var registry = Registry()
+        registry.servers = [server("managed", tools: [.pi])]
+        try engine.store.save(registry, replacing: Registry())
+        let plan = engine.preview(registry)
+        let preview = try change(.pi, in: plan)
+        XCTAssertEqual(preview.status, .pending)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), original)
+        _ = try engine.apply(plan)
+        let written = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertTrue(written.contains(#""autoEnableCodemode":false"#))
+        XCTAssertTrue(written.contains(#""timeout":30"#))
+        XCTAssertEqual(try AgentAdapter(.pi).read(Data(written.utf8)).map(\.id).sorted(), ["docs", "managed", "off"])
+    }
+
+    func testWindsurfIsNoLongerATargetAndItsConfigFileIsNeverReadOrChanged() throws {
+        XCTAssertFalse(ToolID.allCases.contains(.windsurf))
+        XCTAssertTrue(ToolID.allCases.contains(.pi))
+        let original = #"{"mcpServers":{"legacy":{"command":"node"}}}"#
+        let url = try write(original, to: .windsurf)
+
+        XCTAssertTrue(engine.discover(Registry()).groups.isEmpty)
+        var registry = Registry()
+        registry.servers = [server("legacy", tools: [.windsurf, .cursor])]
+        try engine.store.save(registry, replacing: Registry())
+        let plan = engine.preview(registry)
+        XCTAssertNil(plan.tools.first { $0.tool == .windsurf })
+        _ = try engine.apply(plan)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), original)
+    }
+
     func testExistingConfigWithoutAssignmentsIsUnmanaged() throws {
         _ = try write(#"{"mcpServers":{"external":{"command":"node"}}}"#, to: .cursor)
         let registry = Registry()
