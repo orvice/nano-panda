@@ -131,7 +131,8 @@ struct CloudSyncMerge {
         let localIDs = Set(local.servers.map(\.id))
         let remoteIDs = Set((remote?.servers ?? []).map(\.id))
         let localDeletions = Set((base?.servers ?? []).map(\.id)).subtracting(localIDs)
-        let remoteDeletions = Set((remote?.tombstones ?? [:]).keys).subtracting(remoteIDs)
+        let remoteDeletions = Set((remote?.tombstones ?? [:]).keys)
+            .subtracting((base?.tombstones ?? [:]).keys).subtracting(remoteIDs)
         var membershipConflicts: [String: Set<String>] = [:]
         for (profiles, available, deleted) in [
             (local.profiles, localIDs, remoteDeletions),
