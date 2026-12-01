@@ -70,8 +70,10 @@ git push origin v0.1.0
 
 在侧栏打开「云端同步」，配置一个 S3 兼容服务或 WebDAV 目标。为多台设备填入同一远端文件和同一同步密码或 32 字节 Base64 密钥。连接默认使用 HTTPS，自建局域网服务可显式允许 HTTP。保存后可手动同步，也可在设置中开启自动同步。两端修改同一条目时，界面会暂停提交并让你逐项选择。
 
+S3 目标可选「手动密钥」或「本机 AWS Profile」。Profile 模式需要本机 AWS CLI v2.9.0 及以上（`aws configure export-credentials`）。App 会按 PATH 与常见安装目录（如 Homebrew、`/usr/local/aws-cli`、`~/aws-cli` 等）自动查找 `aws`，也可手动指定可执行文件。SSO 会话过期时请在终端运行 `aws sso login --profile <名称>`。凭证在每次连接时导出且仅在内存中使用；Endpoint、Region、Bucket、Object Key 与寻址方式（含自定义 S3 endpoint）仍在 App 中配置。从已保存的手动密钥切换到 Profile 时，保存前会先测试连接，成功后才移除已保存的 Access Key；失败则原配置不变。切回手动认证需重新输入密钥。
+
 「创建版本快照」会在同一远端的 `snapshots/` 目录内按主对象路径分别保存加密历史版本。可先预览条目差异，再恢复整库或仅恢复选中的条目。拉取和恢复会先备份本机中央配置库，写入 Agent 配置仍需确认同步预览。
 
-中央配置库和备份保存在 `~/Library/Application Support/NanoPanda/`。原始配置文件、预览和备份可能包含配置中的凭据。中央配置库和备份文件仅对当前用户开放。
+中央配置库和备份保存在 `~/Library/Application Support/NanoPanda/`。手动密钥、WebDAV 密码与端到端加密凭据保存在本机私有配置文件中（权限 0600）；AWS Profile 模式不在此保存 S3 密钥。原始配置文件、预览和备份仍可能包含 MCP 配置中的其他凭据。中央配置库和备份文件仅对当前用户开放。
 
 OpenCode 兼容 V1 的 `mcp` 和 V2 的 `mcp.servers`。新文件使用 V2 结构，已有文件沿用检测到的结构。Codex 适配器操作 `mcp_servers` TOML 表及其子表。同步预览会提示无法保留的传输类型、无法映射的 Bearer Token 环境变量，以及 Claude Desktop 的远程 MCP 兼容性。

@@ -50,11 +50,7 @@ public enum CloudTarget: Codable, Equatable, Sendable {
                   target.region.range(of: #"^[a-zA-Z0-9][a-zA-Z0-9-]{0,63}$"#, options: .regularExpression) != nil else {
                 throw PandaError.invalid("请输入有效的 S3 Bucket、Region 和寻址方式。")
             }
-            guard target.accessKeyID.range(of: #"^[a-zA-Z0-9_.-]+$"#, options: .regularExpression) != nil,
-                  !target.secretAccessKey.isEmpty,
-                  target.secretAccessKey.rangeOfCharacter(from: .controlCharacters) == nil else {
-                throw PandaError.invalid("请输入有效的 S3 访问凭据。")
-            }
+            try target.authentication.validate()
         case let .webDAV(target):
             _ = try CloudAddress.endpoint(target.endpoint, allowHTTP: target.allowHTTP)
             guard !target.username.isEmpty, !target.username.contains(":"),
@@ -66,28 +62,123 @@ public enum CloudTarget: Codable, Equatable, Sendable {
     }
 }
 
-public struct S3CloudTarget: Codable, Equatable, Sendable {
+public enum S3Authentication: Equatable, Sendable {
+    case accessKey(accessKeyID: String, secretAccessKey: String)
+    case awsProfile(name: String, cliPath: String?)
+
+    func validate() throws {
+        switch self {
+        case let .accessKey(accessKeyID, secretAccessKey):
+            guard accessKeyID.range(of: #"^[a-zA-Z0-9_.-]+$"#, options: .regularExpression) != nil,
+                  !secretAccessKey.isEmpty,
+                  secretAccessKey.rangeOfCharacter(from: .controlCharacters) == nil else {
+                throw PandaError.invalid("请输入有效的 S3 访问凭据。")
+            }
+        case let .awsProfile(name, cliPath):
+            guard !name.isEmpty,
+                  name == name.trimmingCharacters(in: .whitespacesAndNewlines),
+                  name.rangeOfCharacter(from: .controlCharacters) == nil,
+                  !name.hasPrefix("-"),
+                  name.utf8.count <= 128 else {
+                throw PandaError.invalid("请输入有效的 AWS profile 名称。")
+            }
+            if let cliPath {
+                let tildeHome = cliPath.hasPrefix("~/") && !cliPath.dropFirst(2).isEmpty
+                guard cliPath.hasPrefix("/") || tildeHome,
+                      cliPath.utf8.count <= 1024,
+                      !cliPath.contains("\0"),
+                      cliPath.rangeOfCharacter(from: .controlCharacters) == nil else {
+                    throw PandaError.invalid("请输入有效的 AWS CLI 路径（绝对路径，或以 ~/ 开头）。")
+                }
+            }
+        }
+    }
+}
+
+public struct S3CloudTarget: Equatable, Sendable {
     public var endpoint: String
     public var region: String
     public var bucket: String
     public var objectKey: String
-    public var accessKeyID: String
-    public var secretAccessKey: String
+    public var authentication: S3Authentication
     public var pathStyle: Bool
     public var allowHTTP: Bool
 
     public init(
         endpoint: String, region: String, bucket: String, objectKey: String,
-        accessKeyID: String, secretAccessKey: String, pathStyle: Bool = true, allowHTTP: Bool = false
+        authentication: S3Authentication, pathStyle: Bool = true, allowHTTP: Bool = false
     ) {
         self.endpoint = endpoint
         self.region = region
         self.bucket = bucket
         self.objectKey = objectKey
-        self.accessKeyID = accessKeyID
-        self.secretAccessKey = secretAccessKey
+        self.authentication = authentication
         self.pathStyle = pathStyle
         self.allowHTTP = allowHTTP
+    }
+
+    public init(
+        endpoint: String, region: String, bucket: String, objectKey: String,
+        accessKeyID: String, secretAccessKey: String, pathStyle: Bool = true, allowHTTP: Bool = false
+    ) {
+        self.init(
+            endpoint: endpoint, region: region, bucket: bucket, objectKey: objectKey,
+            authentication: .accessKey(accessKeyID: accessKeyID, secretAccessKey: secretAccessKey),
+            pathStyle: pathStyle, allowHTTP: allowHTTP
+        )
+    }
+}
+
+extension S3CloudTarget: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case endpoint, region, bucket, objectKey, accessKeyID, secretAccessKey, awsProfile, awsCLIPath, pathStyle, allowHTTP
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        endpoint = try container.decode(String.self, forKey: .endpoint)
+        region = try container.decode(String.self, forKey: .region)
+        bucket = try container.decode(String.self, forKey: .bucket)
+        objectKey = try container.decode(String.self, forKey: .objectKey)
+        pathStyle = try container.decodeIfPresent(Bool.self, forKey: .pathStyle) ?? true
+        allowHTTP = try container.decodeIfPresent(Bool.self, forKey: .allowHTTP) ?? false
+
+        let awsProfile = try container.decodeIfPresent(String.self, forKey: .awsProfile)
+        let accessKeyID = try container.decodeIfPresent(String.self, forKey: .accessKeyID)
+        let secretAccessKey = try container.decodeIfPresent(String.self, forKey: .secretAccessKey)
+        if awsProfile != nil, accessKeyID != nil || secretAccessKey != nil {
+            throw DecodingError.dataCorruptedError(
+                forKey: .awsProfile, in: container,
+                debugDescription: "S3 配置不能同时包含 AWS profile 与访问密钥。"
+            )
+        }
+        if let awsProfile {
+            let cliPath = try container.decodeIfPresent(String.self, forKey: .awsCLIPath)
+            authentication = .awsProfile(name: awsProfile, cliPath: cliPath)
+        } else {
+            authentication = .accessKey(
+                accessKeyID: try container.decode(String.self, forKey: .accessKeyID),
+                secretAccessKey: try container.decode(String.self, forKey: .secretAccessKey)
+            )
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(endpoint, forKey: .endpoint)
+        try container.encode(region, forKey: .region)
+        try container.encode(bucket, forKey: .bucket)
+        try container.encode(objectKey, forKey: .objectKey)
+        try container.encode(pathStyle, forKey: .pathStyle)
+        try container.encode(allowHTTP, forKey: .allowHTTP)
+        switch authentication {
+        case let .accessKey(accessKeyID, secretAccessKey):
+            try container.encode(accessKeyID, forKey: .accessKeyID)
+            try container.encode(secretAccessKey, forKey: .secretAccessKey)
+        case let .awsProfile(name, cliPath):
+            try container.encode(name, forKey: .awsProfile)
+            try cliPath.map { try container.encode($0, forKey: .awsCLIPath) }
+        }
     }
 }
 

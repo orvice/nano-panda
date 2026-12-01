@@ -16,7 +16,7 @@ struct WebDAVCloudClient: CloudRemoteBackend {
         objectKey = target.objectKey
     }
 
-    func request(_ method: String, key: String?, headers: [String: String], body: Data?) throws -> URLRequest {
+    func request(_ method: String, key: String?, headers: [String: String], body: Data?) async throws -> URLRequest {
         try request(method, key: key, collection: false, headers: headers, body: body)
     }
 
