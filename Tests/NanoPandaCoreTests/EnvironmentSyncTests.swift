@@ -87,6 +87,38 @@ final class EnvironmentSyncTests: XCTestCase {
         XCTAssertEqual(repaired.changeCount, 3)
     }
 
+    func testBlankJSONConfigurationsCanBeInitializedAndRestored() throws {
+        let inputs: [ToolID: Data] = [
+            .antigravity: Data(),
+            .cursor: Data(" \t\r\n".utf8),
+            .pi: Data("\u{FEFF}\n".utf8)
+        ]
+        let fixture = try Fixture(tools: Set(inputs.keys))
+        for (tool, bytes) in inputs { try write(bytes, to: fixture.config(tool)) }
+
+        var emptyProfile = fixture.registry
+        emptyProfile.profiles[0].serverIDs = []
+        let unchanged = try fixture.engine.preview(emptyProfile, environmentID: fixture.environment.id)
+        XCTAssertTrue(unchanged.tools.allSatisfy { $0.error == nil })
+        XCTAssertEqual(unchanged.changeCount, 0)
+        XCTAssertFalse(unchanged.canApply)
+
+        let preview = try fixture.engine.preview(fixture.registry, environmentID: fixture.environment.id)
+        XCTAssertEqual(preview.changeCount, inputs.count)
+        XCTAssertTrue(preview.tools.allSatisfy { $0.error == nil && !$0.createsFile })
+        XCTAssertTrue(try fixture.engine.apply(preview).succeeded)
+        let backups = try fixture.engine.backups(environmentID: fixture.environment.id)
+        XCTAssertEqual(Set(backups.map(\.tool)), Set(inputs.keys))
+        for backup in backups {
+            XCTAssertTrue(backup.existed)
+            let file = fixture.config(backup.tool)
+            XCTAssertEqual(try AgentAdapter(backup.tool).read(Data(contentsOf: file)).map(\.id), ["collision"])
+            let restore = try fixture.engine.previewRestore(backup, environmentID: fixture.environment.id)
+            XCTAssertTrue(try fixture.engine.restore(restore).succeeded)
+            XCTAssertEqual(try Data(contentsOf: file), try XCTUnwrap(inputs[backup.tool]))
+        }
+    }
+
     func testRestoreOriginalAbsenceAndResistDestinationChanges() throws {
         let fixture = try Fixture()
         let config = fixture.config(.cursor)
