@@ -14,50 +14,34 @@ struct AttentionItem: Identifiable {
 }
 
 extension AppState {
-    /// 从同步计划、暂存修改、云端同步和备份状态汇总出的待处理事项，错误在前。
     var attentionItems: [AttentionItem] {
         var items: [AttentionItem] = []
 
-        for tool in ToolID.workspaceOrder {
-            guard let change = plan.tools.first(where: { $0.tool == tool }) else { continue }
-            if let error = change.error {
+        for environment in registry.environments {
+            if profile(for: environment) == nil {
                 items.append(AttentionItem(
-                    id: "tool-error-\(tool.rawValue)", tone: .error,
-                    title: "\(tool.title) 配置无法读取", detail: error,
-                    actionTitle: "查看", action: { [self] in inspect(tool) }
-                ))
-            } else if change.status == .drift {
-                items.append(AttentionItem(
-                    id: "tool-drift-\(tool.rawValue)", tone: .warning,
-                    title: "\(tool.title) 配置被外部修改",
-                    detail: "上次同步后文件内容发生了变化。同步预览会列出差异，确认后才会写入。",
-                    actionTitle: "同步预览", action: { [self] in preview() }
-                ))
-            } else if change.hasChanges {
-                let count = change.changedIDs.count + change.removedIDs.count
-                items.append(AttentionItem(
-                    id: "tool-pending-\(tool.rawValue)", tone: .warning,
-                    title: "\(tool.title) 有待写入变更",
-                    detail: count > 0 ? "涉及 \(count) 个 MCP 条目，确认预览后写入配置文件。" : "确认预览后写入配置文件。",
-                    actionTitle: "同步预览", action: { [self] in preview() }
+                    id: "profile-\(environment.id)", tone: .warning,
+                    title: "\(environment.name) 需要重新绑定 Profile", detail: "绑定的 Profile 已删除。",
+                    actionTitle: "打开环境", action: { [self] in
+                        selectedEnvironmentID = environment.id
+                        destination = .environments
+                    }
                 ))
             }
-        }
-
-        if !matrixEdits.isEmpty {
-            items.append(AttentionItem(
-                id: "staged-assignments", tone: .warning,
-                title: "\(matrixEdits.count) 项工具分配修改待确认",
-                detail: "在检查器或工具矩阵中修改的分配尚未写入任何配置文件。",
-                actionTitle: "同步预览", action: { [self] in preview() }
-            ))
+            if hasUnknownWrites(in: environment) {
+                items.append(AttentionItem(
+                    id: "unknown-\(environment.id)", tone: .error,
+                    title: "\(environment.name) 的写入状态未知", detail: "重新连接并核对工具文件。",
+                    actionTitle: "核对状态", action: { [self] in showEnvironmentReconciliation(environment) }
+                ))
+            }
         }
 
         if let conflict = cloud.conflict {
             items.append(AttentionItem(
                 id: "cloud-conflict", tone: .warning,
                 title: "云端同步有 \(conflict.conflicts.count) 项冲突",
-                detail: "本地和云端都修改了同一个 MCP，需要选择保留哪一份。",
+                detail: "本地和云端都修改了相同的 MCP 或 Profile，需要选择保留的版本。",
                 actionTitle: "解决冲突", action: { [self] in presentCloudConflicts() }
             ))
         }

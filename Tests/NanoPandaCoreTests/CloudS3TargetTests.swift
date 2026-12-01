@@ -246,7 +246,9 @@ final class CloudS3TargetTests: XCTestCase {
         try store.saveCloudConfiguration(shared)
         let firstID = try XCTUnwrap(try store.loadCloudConfiguration()?.id)
         var state = try store.cloudState(configurationID: firstID)
-        state.baseline = CloudSyncPayload(revision: UUID(), servers: [], tombstones: [:])
+        state.baseline = CloudSyncPayload(
+            revision: UUID(), workspace: Registry().cloudWorkspace, tombstones: [:], profileTombstones: [:]
+        )
         state.etag = "\"baseline-etag\""
         try store.saveCloudState(state)
 
@@ -282,7 +284,9 @@ final class CloudS3TargetTests: XCTestCase {
         try store.saveCloudConfiguration(first)
         let firstID = try XCTUnwrap(try store.loadCloudConfiguration()?.id)
         var state = try store.cloudState(configurationID: firstID)
-        state.baseline = CloudSyncPayload(revision: UUID(), servers: [], tombstones: [:])
+        state.baseline = CloudSyncPayload(
+            revision: UUID(), workspace: Registry().cloudWorkspace, tombstones: [:], profileTombstones: [:]
+        )
         state.etag = "\"etag\""
         try store.saveCloudState(state)
 

@@ -25,7 +25,33 @@ public struct RegistryStore {
             }
             var updated = registry
             updated.cloudRestorationID = expected.cloudRestorationID
+            try validateProfileBindings(in: updated, replacing: expected)
+            let updatedTargets = Dictionary(
+                updated.environments.map { ($0.id, $0.target) }, uniquingKeysWith: { first, _ in first }
+            )
+            let changedTargets = expected.environments.filter { updatedTargets[$0.id] != $0.target }
+            if !changedTargets.isEmpty {
+                let pending = try pendingEnvironmentIDs()
+                for environment in changedTargets where pending.contains(environment.id) {
+                    let message = updatedTargets[environment.id] == nil
+                        ? "请先核对此环境的写入状态，再删除环境。"
+                        : "请先核对此环境的写入状态，再更改连接目标。"
+                    throw PandaError.invalid(message)
+                }
+            }
             try write(updated)
+        }
+    }
+
+    func validateProfileBindings(in registry: Registry, replacing expected: Registry) throws {
+        let profileIDs = Set(registry.profiles.map(\.id))
+        let previousProfileIDs = Set(expected.profiles.map(\.id))
+        let previousBindings = Dictionary(uniqueKeysWithValues: expected.environments.map { ($0.id, $0.profileID) })
+        for environment in registry.environments where !profileIDs.contains(environment.profileID) {
+            guard !previousProfileIDs.contains(environment.profileID),
+                  previousBindings[environment.id] == environment.profileID else {
+                throw PandaError.invalid("请选择有效的 Profile，删除前请先处理环境绑定。")
+            }
         }
     }
 
@@ -52,7 +78,43 @@ public struct RegistryStore {
             throw PandaError.invalid("中央配置库含有重复的 MCP 名称。")
         }
         for server in registry.servers { try server.validate() }
+        try validateProfiles(registry.profiles, serverIDs: Set(registry.servers.map(\.id)))
+        guard Set(registry.environments.map(\.id)).count == registry.environments.count else {
+            throw PandaError.invalid("中央配置库含有重复的环境标识。")
+        }
+        for environment in registry.environments {
+            guard isWorkspaceName(environment.name) else { throw PandaError.invalid("请输入有效的环境名称。") }
+            if case let .ssh(target) = environment.target {
+                guard isWorkspaceName(target), !target.hasPrefix("-"),
+                      target.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+                    throw PandaError.invalid("请输入有效的 SSH 连接目标。")
+                }
+            }
+            guard environment.customPaths.values.allSatisfy({
+                !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && !$0.contains("\0") && !$0.contains("\n") && !$0.contains("\r")
+            }) else {
+                throw PandaError.invalid("请输入有效的工具配置路径。")
+            }
+        }
     }
+}
+
+func validateProfiles(_ profiles: [MCPProfile], serverIDs: Set<String>) throws {
+    guard Set(profiles.map(\.id)).count == profiles.count else {
+        throw PandaError.invalid("中央配置库含有重复的 Profile 标识。")
+    }
+    for profile in profiles {
+        guard isWorkspaceName(profile.name) else { throw PandaError.invalid("请输入有效的 Profile 名称。") }
+        guard profile.serverIDs.isSubset(of: serverIDs) else {
+            throw PandaError.invalid("Profile 引用了不存在的 MCP 条目。")
+        }
+    }
+}
+
+private func isWorkspaceName(_ value: String) -> Bool {
+    !value.isEmpty && value == value.trimmingCharacters(in: .whitespacesAndNewlines)
+        && value.rangeOfCharacter(from: .controlCharacters) == nil
 }
 
 enum LocalFile {

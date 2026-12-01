@@ -41,7 +41,7 @@ struct NotificationsPopover: View {
                         .foregroundStyle(WorkspaceStyle.green)
                         .accessibilityHidden(true)
                     Text("一切正常").font(WorkspaceStyle.label)
-                    Text("没有待写入的变更，也没有需要处理的问题。")
+                    Text("没有需要处理的通知。")
                         .font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.muted)
                         .multilineTextAlignment(.center)
                 }

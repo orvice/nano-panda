@@ -1,36 +1,36 @@
 # Nano Panda
 
-Nano Panda 管理多款 Agent 工具的本机 MCP 配置。
+Nano Panda 管理多款 Agent 工具在本机和 SSH 环境中的个人 MCP 配置。
 
 ## 术语
 
-### 中央配置库（Registry）
+### MCP 目录（MCP Catalog）
 
-Nano Panda 托管的 MCP 条目及其工具分配的集合。
+可在多个 MCP Profile 中复用的 MCP 定义集合。
 
-### 工具分配（Tool Assignment）
+### MCP Profile
 
-一个 MCP 条目与一款 Agent 工具之间的启用关系。
+从 MCP 目录选出的具名条目集合。多个环境可以绑定同一个 Profile。
 
-### 分配状态（Assignment State）
+### 环境（Environment）
 
-一个 MCP 条目在某款 Agent 工具里的同步结果：未启用、已同步、待写入、外部修改或无法读取。
+由当前设备管理的本机或 SSH 目标。环境记录所绑定的 Profile、启用的工具和配置路径。
 
 ### 托管条目（Managed Server）
 
-当前分配给某工具，或由 Nano Panda 上次同步到该工具的 MCP 条目。
+由 Nano Panda 在指定环境的工具文件中成功写入并核实的 MCP 条目。
 
 ### 导入冲突（Import Conflict）
 
-同名来源或中央配置库里的 MCP 条目具有不同的配置。
+本机扫描来源或 MCP 目录中的同名条目具有不同的配置。
 
 ### 外部修改（Drift）
 
-工具配置文件相对于 Nano Panda 上次成功同步时发生的变化。
+工具配置文件中的托管条目相对于 Nano Panda 上次核实成功时发生的外部修改。
 
-### 同步预览（Sync Preview）
+### 应用预览（Apply Preview）
 
-针对一组原始配置快照计算出的文件差异和移除清单。
+针对一个环境及其绑定 Profile 计算的文件差异、移除项和冲突。
 
 ### 备份快照（Backup Snapshot）
 
@@ -42,11 +42,11 @@ Nano Panda 托管的 MCP 条目及其工具分配的集合。
 
 ### 云端同步（Cloud Sync）
 
-中央配置库中的 MCP 条目与一个加密远端存储目标之间的双向同步。
+MCP 目录和 Profile 与加密远端存储目标之间的双向同步。
 
 ### 同步基线（Sync Baseline）
 
-本机上次成功云端同步时确认的 MCP 条目状态，用于判断两端各自做了哪些变更。
+本机上次成功云端同步时确认的目录和 Profile 状态，用于判断两端各自做了哪些变更。
 
 ### 手动密钥认证（Access Key Authentication）
 
@@ -58,8 +58,8 @@ S3 兼容目标复用本机 AWS CLI 指定 profile 的凭证，而不在 App 配
 
 ### 删除墓碑（Deletion Tombstone）
 
-已删除 MCP 名称及其删除修订的记录，用于向其他设备传播删除。
+已删除 MCP 条目或 Profile 的标识及其删除修订，用于向其他设备传播删除。
 
 ### 远端版本快照（Remote Version Snapshot）
 
-用户主动保存到远端的一份加密 MCP 条目历史状态。快照可独立于当前云端同步状态预览和恢复。
+用户主动保存到远端的一份加密目录和 Profile 历史状态。快照可独立于当前云端同步状态预览和恢复。

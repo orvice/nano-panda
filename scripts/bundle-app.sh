@@ -45,7 +45,7 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
         <key>NSAllowsLocalNetworking</key><true/>
     </dict>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Nano Panda 使用局域网连接你配置的 S3 兼容服务或 WebDAV 服务器，以同步加密的 MCP 配置。</string>
+    <string>Nano Panda 使用局域网连接你配置的 SSH 环境、S3 兼容服务或 WebDAV 服务器，以应用或同步 MCP 配置。</string>
 </dict>
 </plist>
 PLIST
