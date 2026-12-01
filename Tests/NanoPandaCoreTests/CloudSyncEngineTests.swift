@@ -125,6 +125,45 @@ final class CloudSyncEngineTests: XCTestCase {
         XCTAssertEqual(try fixture.second.load().profiles.last, restored)
     }
 
+    func testCatalogDeletionVersusNewProfileMembershipRequiresChoiceInBothDirections() async throws {
+        for deletionIsRemote in [true, false] {
+            let fixture = try Fixture()
+            let shared = server("shared")
+            let initial = registry([shared])
+            try fixture.first.save(initial, replacing: Registry())
+            let (firstEngine, secondEngine) = try await fixture.connect()
+            _ = try await firstEngine.synchronize()
+            _ = try await secondEngine.synchronize()
+
+            let profile = MCPProfile(name: "Development", serverIDs: [shared.id])
+            var withMembership = initial
+            withMembership.profiles.append(profile)
+            var deleted = initial
+            deleted.removeServer(id: shared.id)
+            try fixture.first.save(deletionIsRemote ? deleted : withMembership, replacing: initial)
+            try fixture.second.save(deletionIsRemote ? withMembership : deleted, replacing: initial)
+            _ = try await firstEngine.synchronize()
+
+            guard case let .conflicts(preview) = try await secondEngine.synchronize() else {
+                return XCTFail("Expected a conflict between catalog deletion and Profile membership")
+            }
+            XCTAssertEqual(preview.conflicts.map(\.id), [shared.id])
+            let conflict = try XCTUnwrap(preview.conflicts.first)
+            XCTAssertEqual(conflict.addedMembershipProfiles, [profile.name])
+            XCTAssertEqual(conflict.local?.id, deletionIsRemote ? shared.id : nil)
+            XCTAssertEqual(conflict.remote?.id, deletionIsRemote ? nil : shared.id)
+
+            _ = try await secondEngine.synchronize(resolution: preview.resolve(choices: [shared.id: .local]))
+            _ = try await firstEngine.synchronize()
+            for store in [fixture.first, fixture.second] {
+                let resolved = try store.load()
+                XCTAssertEqual(resolved.servers.map(\.id), deletionIsRemote ? [shared.id] : [])
+                XCTAssertEqual(resolved.profiles.last?.id, profile.id)
+                XCTAssertEqual(resolved.profiles.last?.serverIDs, deletionIsRemote ? [shared.id] : [])
+            }
+        }
+    }
+
     func testProfileSnapshotSelectionRestoresMissingCatalogMembersAndKeepsEnvironment() async throws {
         let fixture = try Fixture()
         let shared = server("shared")

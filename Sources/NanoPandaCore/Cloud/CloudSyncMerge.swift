@@ -38,7 +38,8 @@ private struct CloudEntryMerge<Value: Identifiable> where Value.ID: Comparable {
     init(
         base: [Value], baseTombstones: [Value.ID: CloudTombstone], local: [Value],
         remote: [Value]?, remoteTombstones: [Value.ID: CloudTombstone],
-        explicitlyRestored: Set<String>, key: (Value.ID) -> String, equal: (Value, Value) -> Bool
+        explicitlyRestored: Set<String>, requiringChoice: Set<Value.ID> = [],
+        key: (Value.ID) -> String, equal: (Value, Value) -> Bool
     ) {
         let baseEntries = Self.entries(base, tombstones: baseTombstones)
         let localEntries = Dictionary(uniqueKeysWithValues: local.map { ($0.id, CloudEntry.active($0)) })
@@ -48,7 +49,9 @@ private struct CloudEntryMerge<Value: Identifiable> where Value.ID: Comparable {
             let local = localEntries[id] ?? Self.deletion(from: original)
             let remote = remoteEntries[id] ?? original
             let merged: CloudEntry<Value>?
-            if local.hasSameConfiguration(as: remote, equal: equal) {
+            if requiringChoice.contains(id) {
+                merged = nil
+            } else if local.hasSameConfiguration(as: remote, equal: equal) {
                 merged = remote
             } else if !explicitlyRestored.contains(key(id)), local.hasSameConfiguration(as: original, equal: equal) {
                 merged = remote
@@ -120,23 +123,46 @@ private struct CloudEntryMerge<Value: Identifiable> where Value.ID: Comparable {
 struct CloudSyncMerge {
     private let servers: CloudEntryMerge<MCPServer>
     private let profiles: CloudEntryMerge<MCPProfile>
+    private let membershipConflicts: [String: Set<String>]
 
     init(base: CloudSyncPayload?, local: CloudWorkspace, remote: CloudSyncPayload?, explicitlyRestored: Set<String>) {
+        let baseProfiles = base?.profiles ?? [.defaultProfile]
+        let baseMemberships = Dictionary(uniqueKeysWithValues: baseProfiles.map { ($0.id, $0.serverIDs) })
+        let localIDs = Set(local.servers.map(\.id))
+        let remoteIDs = Set((remote?.servers ?? []).map(\.id))
+        let localDeletions = Set((base?.servers ?? []).map(\.id)).subtracting(localIDs)
+        let remoteDeletions = Set((remote?.tombstones ?? [:]).keys).subtracting(remoteIDs)
+        var membershipConflicts: [String: Set<String>] = [:]
+        for (profiles, available, deleted) in [
+            (local.profiles, localIDs, remoteDeletions),
+            (remote?.profiles ?? [], remoteIDs, localDeletions)
+        ] {
+            for profile in profiles {
+                let added = profile.serverIDs.subtracting(baseMemberships[profile.id] ?? [])
+                for id in added.intersection(available).intersection(deleted) {
+                    membershipConflicts[id, default: []].insert(profile.name)
+                }
+            }
+        }
+        self.membershipConflicts = membershipConflicts
         servers = CloudEntryMerge(
             base: base?.servers ?? [], baseTombstones: base?.tombstones ?? [:], local: local.servers,
             remote: remote?.servers, remoteTombstones: remote?.tombstones ?? [:],
-            explicitlyRestored: explicitlyRestored, key: { $0 }, equal: { $0.hasSameCloudConfiguration(as: $1) }
+            explicitlyRestored: explicitlyRestored, requiringChoice: Set(membershipConflicts.keys),
+            key: { $0 }, equal: { $0.hasSameCloudConfiguration(as: $1) }
         )
         profiles = CloudEntryMerge(
-            base: base?.profiles ?? [.defaultProfile], baseTombstones: base?.profileTombstones ?? [:],
+            base: baseProfiles, baseTombstones: base?.profileTombstones ?? [:],
             local: local.profiles, remote: remote?.profiles, remoteTombstones: remote?.profileTombstones ?? [:],
             explicitlyRestored: explicitlyRestored, key: cloudProfileKey, equal: ==
         )
     }
 
     var conflicts: [CloudConflict] {
-        servers.conflicts(CloudConflict.init(id:base:local:remote:))
-            + profiles.conflicts(CloudConflict.init(id:base:local:remote:))
+        servers.conflicts { id, base, local, remote in
+            CloudConflict(id: id, base: base, local: local, remote: remote,
+                          addedMembershipProfiles: membershipConflicts[id]?.sorted() ?? [])
+        } + profiles.conflicts(CloudConflict.init(id:base:local:remote:))
     }
 
     func result(mode: CloudSyncMode, choices: [String: CloudConflictChoice]) throws -> CloudSyncPayload {

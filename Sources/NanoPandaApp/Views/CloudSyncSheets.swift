@@ -76,6 +76,11 @@ struct CloudConflictSheet: View {
                 Spacer()
                 Text(conflictLabel(conflict)).font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.amberInk)
             }
+            if !conflict.addedMembershipProfiles.isEmpty {
+                let names = conflict.addedMembershipProfiles.joined(separator: "、")
+                Text("删除此目录条目也会移除以下 Profile 新增的成员关系：\(names)")
+                    .font(WorkspaceStyle.small).foregroundStyle(WorkspaceStyle.secondary)
+            }
             if conflict.profileID != nil {
                 CloudProfileComparison(left: conflict.localProfile, right: conflict.remoteProfile,
                                        leftTitle: "本地版本", rightTitle: "远端版本")

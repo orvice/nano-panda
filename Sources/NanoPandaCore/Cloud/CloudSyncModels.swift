@@ -19,11 +19,12 @@ public struct CloudConflict: Identifiable, Sendable {
     public let baseProfile: MCPProfile?
     public let localProfile: MCPProfile?
     public let remoteProfile: MCPProfile?
+    public let addedMembershipProfiles: [String]
 
     public var profileID: UUID? { (localProfile ?? remoteProfile ?? baseProfile)?.id }
     public var name: String { (localProfile ?? remoteProfile ?? baseProfile)?.name ?? id }
 
-    init(id: String, base: MCPServer?, local: MCPServer?, remote: MCPServer?) {
+    init(id: String, base: MCPServer?, local: MCPServer?, remote: MCPServer?, addedMembershipProfiles: [String]) {
         self.id = id
         self.base = base
         self.local = local
@@ -31,6 +32,7 @@ public struct CloudConflict: Identifiable, Sendable {
         baseProfile = nil
         localProfile = nil
         remoteProfile = nil
+        self.addedMembershipProfiles = addedMembershipProfiles
     }
 
     init(id: UUID, base: MCPProfile?, local: MCPProfile?, remote: MCPProfile?) {
@@ -41,6 +43,7 @@ public struct CloudConflict: Identifiable, Sendable {
         baseProfile = base
         localProfile = local
         remoteProfile = remote
+        addedMembershipProfiles = []
     }
 }
 
