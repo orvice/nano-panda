@@ -172,7 +172,7 @@ extension SyncEngine {
                         confirmedConflicts: Set<EnvironmentConflict> = []) throws -> EnvironmentSyncPlan {
         let selection = try EnvironmentSelection(registry, environmentID: environmentID)
         let access = try fileAccess(selection.environment.target)
-        let state = try environmentSyncState()
+        let state = try store.environmentSyncState()
         let paths = try environmentPaths(selection.environment, using: access)
         let tools = ToolID.allCases.filter(selection.environment.enabledTools.contains).map { tool in
             let identity = try? paths[tool]?.get()
@@ -203,7 +203,7 @@ extension SyncEngine {
                   current == plan.selection else { throw staleEnvironmentPreview() }
             let access = try fileAccess(environment.target)
             let paths = try environmentPaths(environment, using: access)
-            let state = try environmentSyncState()
+            let state = try store.environmentSyncState()
             let inspected = plan.tools.compactMap(\.mutation)
             for change in inspected {
                 let identity = change.identity
@@ -223,14 +223,14 @@ extension SyncEngine {
     }
 
     public func hasPendingReconciliation(environmentID: UUID) throws -> Bool {
-        try environmentSyncState().pending.contains { $0.identity.environmentID == environmentID }
+        try store.pendingEnvironmentIDs().contains(environmentID)
     }
 
     public func previewRestore(_ snapshot: BackupSnapshot, environmentID: UUID) throws -> EnvironmentRestorePlan {
         let identity = try restoreIdentity(snapshot, environmentID: environmentID)
         let access = try fileAccess(identity.target)
         try validateRestorePath(identity, using: access)
-        let state = try environmentSyncState()
+        let state = try store.environmentSyncState()
         try requireReconciled(identity, in: state)
         let before = try access.read(identity.path)
         let after = try EnvironmentFileSnapshot(data: snapshotContents(snapshot), permissions: snapshot.permissions)
@@ -251,7 +251,7 @@ extension SyncEngine {
             let identity = try restoreIdentity(plan.snapshot, environmentID: change.identity.environmentID)
             let access = try fileAccess(identity.target)
             try validateRestorePath(identity, using: access)
-            let state = try environmentSyncState()
+            let state = try store.environmentSyncState()
             try requireReconciled(identity, in: state)
             guard try access.read(identity.path) == change.before,
                   try snapshotContents(plan.snapshot) == change.after.data,
@@ -265,7 +265,7 @@ extension SyncEngine {
     @discardableResult
     public func reconcile(environmentID: UUID) throws -> EnvironmentSyncResult {
         try store.locked {
-            var state = try environmentSyncState()
+            var state = try store.environmentSyncState()
             let pending = state.pending.filter { $0.identity.environmentID == environmentID }
             guard !pending.isEmpty else { return EnvironmentSyncResult(tools: []) }
             guard let environment = try store.load().environments.first(where: { $0.id == environmentID }) else {
@@ -291,21 +291,17 @@ extension SyncEngine {
                     return result(identity, .unknown, error.localizedDescription)
                 }
             }
-            try writeEnvironmentSyncState(state)
+            try store.writeEnvironmentSyncState(state)
             return EnvironmentSyncResult(tools: results)
         }
     }
 
     private func restoreIdentity(_ snapshot: BackupSnapshot, environmentID: UUID) throws -> EnvironmentFileIdentity {
-        guard let target = snapshot.target, snapshot.environmentID == environmentID,
+        guard let identity = snapshot.environmentIdentity, identity.environmentID == environmentID,
               let environment = try store.load().environments.first(where: { $0.id == environmentID }),
-              environment.target == target else {
+              environment.target == identity.target else {
             throw PandaError.stale("此备份的原环境或连接目标已更改。")
         }
-        let identity = EnvironmentFileIdentity(environmentID: environmentID, target: target,
-                                               tool: snapshot.tool, path: snapshot.originalPath,
-                                               connectionID: snapshot.connectionID,
-                                               collisionPath: snapshot.collisionPath ?? snapshot.originalPath)
         guard snapshot.environmentReceipt.map({ $0.identity.sameReceiptScope(as: identity) }) ?? true else {
             throw PandaError.invalid("备份的应用记录与原配置路径不符。")
         }
@@ -396,7 +392,7 @@ extension SyncEngine {
         var committed = initialState
         for change in inspected where change.needsCommit { committed.record(change.receipt, for: change.identity) }
         guard !changes.isEmpty else {
-            if inspected.contains(where: \.needsCommit) { try writeEnvironmentSyncState(committed) }
+            if inspected.contains(where: \.needsCommit) { try store.writeEnvironmentSyncState(committed) }
             return EnvironmentSyncResult(tools: inspected.map { result($0, .unchanged) })
         }
         try saveBackups(changes.map { change in
@@ -407,24 +403,31 @@ extension SyncEngine {
         }, trigger: trigger)
         var state = initialState
         state.pending += changes.map(PendingEnvironmentWrite.init)
-        try writeEnvironmentSyncState(state)
+        try store.writeEnvironmentSyncState(state)
 
         var attempted: [EnvironmentMutation] = []
         var verified: Set<ToolID> = []
+        var results: [ToolID: EnvironmentToolResult] = [:]
         do {
             for change in changes {
                 try verifyConnection(change.identity, using: access)
                 attempted.append(change)
-                try access.replace(change.identity.path, expected: change.before, with: change.after)
+                do {
+                    try access.replace(change.identity.path, expected: change.before, with: change.after)
+                } catch PandaError.stale(let reason) {
+                    attempted.removeLast()
+                    let rejection = PandaError.stale(reason)
+                    results[change.identity.tool] = result(change, .failed, rejection.localizedDescription)
+                    throw rejection
+                }
                 try verifyConnection(change.identity, using: access)
                 guard try access.read(change.identity.path) == change.after else { throw staleEnvironmentPreview() }
                 verified.insert(change.identity.tool)
             }
-            try writeEnvironmentSyncState(committed)
+            try store.writeEnvironmentSyncState(committed)
             return EnvironmentSyncResult(tools: inspected.map { result($0, $0.before == $0.after ? .unchanged : .applied) })
         } catch {
             let failure = error.localizedDescription
-            var results: [ToolID: EnvironmentToolResult] = [:]
             for change in attempted.reversed() {
                 results[change.identity.tool] = rollback(change, using: access,
                                                         verified: verified.contains(change.identity.tool), failure: failure)
@@ -433,7 +436,7 @@ extension SyncEngine {
                 changes.contains { $0.identity == pending.identity } &&
                     results[pending.identity.tool]?.status != .unknown
             }
-            try writeEnvironmentSyncState(state)
+            try store.writeEnvironmentSyncState(state)
             return EnvironmentSyncResult(tools: inspected.map { change in
                 results[change.identity.tool] ?? result(change, change.before == change.after ? .unchanged : .notAttempted)
             }, error: failure)
@@ -510,11 +513,28 @@ extension SyncEngine {
                                                tool: tool, path: path, connectionID: connectionID, collisionPath: collisionPath)
             }
         }
-        let groups = Dictionary(grouping: paths.values.compactMap { try? $0.get() }, by: \.collisionPath)
-        for group in groups.values where group.count > 1 {
-            for identity in group {
-                paths[identity.tool] = .failure(PandaError.invalid("多个工具指向同一个配置文件：\(identity.path)"))
+        let resolved = paths.values.compactMap { try? $0.get() }
+        var collisions = Set(Dictionary(grouping: resolved, by: \.collisionPath).values
+            .filter { $0.count > 1 }.flatMap { $0.map(\.tool) })
+        if case .ssh = environment.target, resolved.count > 1 {
+            let fileIDs = try Dictionary(uniqueKeysWithValues: resolved.compactMap { identity -> (ToolID, String)? in
+                guard let fileID = try access.existingFileIdentity(identity.path) else { return nil }
+                return (identity.tool, fileID)
+            })
+            for (index, first) in resolved.enumerated() {
+                for second in resolved.dropFirst(index + 1) {
+                    let aliases: Bool
+                    if let firstID = fileIDs[first.tool], let secondID = fileIDs[second.tool] {
+                        aliases = firstID == secondID
+                    } else {
+                        aliases = first.path.caseInsensitiveCompare(second.path) == .orderedSame
+                    }
+                    if aliases { collisions.formUnion([first.tool, second.tool]) }
+                }
             }
+        }
+        for identity in resolved where collisions.contains(identity.tool) {
+            paths[identity.tool] = .failure(PandaError.invalid("多个工具指向同一个配置文件：\(identity.path)"))
         }
         return paths
     }
@@ -539,15 +559,21 @@ extension SyncEngine {
     private func staleEnvironmentPreview() -> PandaError {
         .stale("环境、Profile 或工具配置已更改，请重新预览。")
     }
+}
 
-    private var environmentSyncStateURL: URL { store.directory.appendingPathComponent("environment-sync.json") }
+extension RegistryStore {
+    func pendingEnvironmentIDs() throws -> Set<UUID> {
+        Set(try environmentSyncState().pending.map(\.identity.environmentID))
+    }
 
-    private func environmentSyncState() throws -> EnvironmentSyncState {
+    private var environmentSyncStateURL: URL { directory.appendingPathComponent("environment-sync.json") }
+
+    fileprivate func environmentSyncState() throws -> EnvironmentSyncState {
         guard let data = try LocalFile.read(environmentSyncStateURL) else { return EnvironmentSyncState() }
         return try JSONDecoder().decode(EnvironmentSyncState.self, from: data)
     }
 
-    private func writeEnvironmentSyncState(_ state: EnvironmentSyncState) throws {
+    fileprivate func writeEnvironmentSyncState(_ state: EnvironmentSyncState) throws {
         try LocalFile.write(Data(try ConfigEncoding.json(state, pretty: true).utf8),
                             to: environmentSyncStateURL, permissions: 0o600)
     }

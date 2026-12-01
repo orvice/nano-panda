@@ -114,7 +114,7 @@ struct EnvironmentPreviewSheet: View {
                     Task { await load(refresh: confirmed == previewed) }
                 }
                 .buttonStyle(WorkspaceButton()).disabled(busy)
-                Button("确认应用") { Task { await apply() } }
+                Button("备份并应用") { Task { await apply() } }
                     .buttonStyle(WorkspaceButton(kind: .primary))
                     .disabled(busy || confirmed != previewed || plan?.canApply != true)
             }

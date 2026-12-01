@@ -25,16 +25,33 @@ public struct RegistryStore {
             }
             var updated = registry
             updated.cloudRestorationID = expected.cloudRestorationID
-            let profileIDs = Set(updated.profiles.map(\.id))
-            let previousProfileIDs = Set(expected.profiles.map(\.id))
-            let previousBindings = Dictionary(uniqueKeysWithValues: expected.environments.map { ($0.id, $0.profileID) })
-            for environment in updated.environments where !profileIDs.contains(environment.profileID) {
-                guard !previousProfileIDs.contains(environment.profileID),
-                      previousBindings[environment.id] == environment.profileID else {
-                    throw PandaError.invalid("请选择有效的 Profile，删除前请先处理环境绑定。")
+            try validateProfileBindings(in: updated, replacing: expected)
+            let updatedTargets = Dictionary(
+                updated.environments.map { ($0.id, $0.target) }, uniquingKeysWith: { first, _ in first }
+            )
+            let changedTargets = expected.environments.filter { updatedTargets[$0.id] != $0.target }
+            if !changedTargets.isEmpty {
+                let pending = try pendingEnvironmentIDs()
+                for environment in changedTargets where pending.contains(environment.id) {
+                    let message = updatedTargets[environment.id] == nil
+                        ? "请先核对此环境的写入状态，再删除环境。"
+                        : "请先核对此环境的写入状态，再更改连接目标。"
+                    throw PandaError.invalid(message)
                 }
             }
             try write(updated)
+        }
+    }
+
+    func validateProfileBindings(in registry: Registry, replacing expected: Registry) throws {
+        let profileIDs = Set(registry.profiles.map(\.id))
+        let previousProfileIDs = Set(expected.profiles.map(\.id))
+        let previousBindings = Dictionary(uniqueKeysWithValues: expected.environments.map { ($0.id, $0.profileID) })
+        for environment in registry.environments where !profileIDs.contains(environment.profileID) {
+            guard !previousProfileIDs.contains(environment.profileID),
+                  previousBindings[environment.id] == environment.profileID else {
+                throw PandaError.invalid("请选择有效的 Profile，删除前请先处理环境绑定。")
+            }
         }
     }
 

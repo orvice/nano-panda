@@ -68,11 +68,64 @@ public struct BackupSnapshot: Codable, Identifiable, Sendable {
     fileprivate let digest: String?
     let permissions: Int?
     fileprivate let managedIDs: Set<String>
-    public let environmentID: UUID?
-    public let target: EnvironmentTarget?
-    let connectionID: String?
-    let collisionPath: String?
+    public var environmentID: UUID? { environmentIdentity?.environmentID }
+    public var target: EnvironmentTarget? { environmentIdentity?.target }
+    let environmentIdentity: EnvironmentFileIdentity?
     let environmentReceipt: EnvironmentReceipt?
+}
+
+extension BackupSnapshot {
+    private enum CodingKeys: String, CodingKey {
+        case id, createdAt, tool, originalPath, existed, trigger, batch, digest, permissions, managedIDs
+        case environmentID, target, connectionID, collisionPath, environmentReceipt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        createdAt = try values.decode(Date.self, forKey: .createdAt)
+        tool = try values.decode(ToolID.self, forKey: .tool)
+        originalPath = try values.decode(String.self, forKey: .originalPath)
+        existed = try values.decode(Bool.self, forKey: .existed)
+        trigger = try values.decodeIfPresent(BackupTrigger.self, forKey: .trigger)
+        batch = try values.decode(String.self, forKey: .batch)
+        digest = try values.decodeIfPresent(String.self, forKey: .digest)
+        permissions = try values.decodeIfPresent(Int.self, forKey: .permissions)
+        managedIDs = try values.decode(Set<String>.self, forKey: .managedIDs)
+        environmentReceipt = try values.decodeIfPresent(EnvironmentReceipt.self, forKey: .environmentReceipt)
+        if let environmentID = try values.decodeIfPresent(UUID.self, forKey: .environmentID) {
+            environmentIdentity = try EnvironmentFileIdentity(
+                environmentID: environmentID, target: values.decode(EnvironmentTarget.self, forKey: .target),
+                tool: tool, path: originalPath, connectionID: values.decodeIfPresent(String.self, forKey: .connectionID),
+                collisionPath: values.decodeIfPresent(String.self, forKey: .collisionPath) ?? originalPath
+            )
+        } else {
+            guard !values.contains(.target), !values.contains(.connectionID), !values.contains(.collisionPath),
+                  environmentReceipt == nil else {
+                throw DecodingError.dataCorruptedError(forKey: .environmentID, in: values, debugDescription: "Missing backup environment ID")
+            }
+            environmentIdentity = nil
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(id, forKey: .id)
+        try values.encode(createdAt, forKey: .createdAt)
+        try values.encode(tool, forKey: .tool)
+        try values.encode(originalPath, forKey: .originalPath)
+        try values.encode(existed, forKey: .existed)
+        try values.encodeIfPresent(trigger, forKey: .trigger)
+        try values.encode(batch, forKey: .batch)
+        try values.encodeIfPresent(digest, forKey: .digest)
+        try values.encodeIfPresent(permissions, forKey: .permissions)
+        try values.encode(managedIDs, forKey: .managedIDs)
+        try values.encodeIfPresent(environmentID, forKey: .environmentID)
+        try values.encodeIfPresent(target, forKey: .target)
+        try values.encodeIfPresent(environmentIdentity?.connectionID, forKey: .connectionID)
+        try values.encodeIfPresent(environmentIdentity?.collisionPath, forKey: .collisionPath)
+        try values.encodeIfPresent(environmentReceipt, forKey: .environmentReceipt)
+    }
 }
 
 public struct RestorePlan {
@@ -389,10 +442,7 @@ public struct SyncEngine {
                 id: UUID(), createdAt: now, tool: change.tool, originalPath: change.environmentIdentity?.path ?? change.url.path,
                 existed: change.before != nil, trigger: trigger, batch: batch, digest: Self.digest(change.before),
                 permissions: change.beforePermissions, managedIDs: change.managedIDs,
-                environmentID: change.environmentIdentity?.environmentID,
-                target: change.environmentIdentity?.target, connectionID: change.environmentIdentity?.connectionID,
-                collisionPath: change.environmentIdentity?.collisionPath,
-                environmentReceipt: change.environmentReceipt
+                environmentIdentity: change.environmentIdentity, environmentReceipt: change.environmentReceipt
             ))
         }
         let data = Data(try ConfigEncoding.json(snapshots, pretty: true).utf8)

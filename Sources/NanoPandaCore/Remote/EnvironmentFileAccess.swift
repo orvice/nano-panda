@@ -5,6 +5,7 @@ public protocol EnvironmentFileAccess: Sendable {
     func connectionIdentity() throws -> String?
     func resolvePath(_ path: String, for tool: ToolID) throws -> String
     func collisionIdentity(_ path: String) -> String
+    func existingFileIdentity(_ path: String) throws -> String?
     func read(_ path: String) throws -> EnvironmentFileSnapshot
     func replace(_ path: String, expected: EnvironmentFileSnapshot, with snapshot: EnvironmentFileSnapshot) throws
 }
@@ -12,6 +13,7 @@ public protocol EnvironmentFileAccess: Sendable {
 public extension EnvironmentFileAccess {
     func connectionIdentity() throws -> String? { nil }
     func collisionIdentity(_ path: String) -> String { path }
+    func existingFileIdentity(_ path: String) throws -> String? { nil }
 }
 
 public struct EnvironmentFileSnapshot: Codable, Equatable, Sendable {
@@ -25,33 +27,38 @@ public struct EnvironmentFileSnapshot: Codable, Equatable, Sendable {
 }
 
 public struct SystemEnvironmentFileAccess: EnvironmentFileAccess {
-    typealias SSHRunner = @Sendable (String, String, Data?) throws -> Data
+    typealias SSHProcess = @Sendable ([String], Data?) throws -> Data
 
     private let target: EnvironmentTarget
     private let home: URL
-    private let sshConfiguration: @Sendable (String) throws -> Data?
-    private let runSSH: SSHRunner
+    private let sshConnection: SSHConnection?
+    private let runSSH: @Sendable (String, String, Data?) throws -> Data
 
     public init(target: EnvironmentTarget, home: URL = FileManager.default.homeDirectoryForCurrentUser) {
-        self.init(target: target, home: home, sshConfiguration: { destination in
-            try EnvironmentCommand.run(
-                executable: "/usr/bin/ssh", arguments: ["-G"] + Self.sshArguments(destination, command: "true"), input: nil
-            )
-        }) { destination, command, input in
-            try EnvironmentCommand.run(
-                executable: "/usr/bin/ssh", arguments: Self.sshArguments(destination, command: command), input: input
-            )
+        self.init(target: target, home: home, sshOptions: []) { arguments, input in
+            try EnvironmentCommand.run(executable: "/usr/bin/ssh", arguments: arguments, input: input)
+        }
+    }
+
+    init(target: EnvironmentTarget, home: URL = FileManager.default.homeDirectoryForCurrentUser,
+         sshOptions: [String], runCommand: @escaping SSHProcess) {
+        self.target = target
+        self.home = home
+        let connection = SSHConnection(options: sshOptions, run: runCommand)
+        sshConnection = connection
+        runSSH = { destination, command, input in
+            let endpoint = try connection.endpoint(destination)
+            return try runCommand(sshOptions + Self.sshOptions + endpoint.options + ["--", destination, command], input)
         }
     }
 
     init(
         target: EnvironmentTarget, home: URL = FileManager.default.homeDirectoryForCurrentUser,
-        sshConfiguration: @escaping @Sendable (String) throws -> Data? = { _ in nil },
-        runSSH: @escaping SSHRunner
+        runSSH: @escaping @Sendable (String, String, Data?) throws -> Data
     ) {
         self.target = target
         self.home = home
-        self.sshConfiguration = sshConfiguration
+        sshConnection = nil
         self.runSSH = runSSH
     }
 
@@ -63,13 +70,7 @@ public struct SystemEnvironmentFileAccess: EnvironmentFileAccess {
     public func connectionIdentity() throws -> String? {
         guard case let .ssh(destination) = target else { return nil }
         try Self.validate(destination)
-        guard let configuration = try sshConfiguration(destination) else { return nil }
-        let endpointOptions: Set<String> = ["hostname", "user", "port", "hostkeyalias", "proxycommand", "proxyjump"]
-        let endpoint = String(decoding: configuration, as: UTF8.self).split(separator: "\n").filter { line in
-            let key = line.prefix { $0 != " " }
-            return endpointOptions.contains(String(key))
-        }
-        return SyncEngine.digest(Data(endpoint.sorted().joined(separator: "\n").utf8))
+        return try sshConnection?.endpoint(destination).identity
     }
 
     public func resolvePath(_ path: String, for tool: ToolID) throws -> String {
@@ -98,6 +99,15 @@ public struct SystemEnvironmentFileAccess: EnvironmentFileAccess {
             guard location.path != "/" else { return path }
             location.deleteLastPathComponent()
         }
+    }
+
+    public func existingFileIdentity(_ path: String) throws -> String? {
+        guard case let .ssh(destination) = target else { return nil }
+        let output = try run(destination, script: Self.fileIdentityScript, arguments: [path])
+        let identity = String(decoding: output, as: UTF8.self).trimmingCharacters(in: .newlines)
+        let fields = identity.split(separator: ":", omittingEmptySubsequences: false)
+        guard fields.count == 2, fields.allSatisfy({ UInt64($0) != nil }) else { return nil }
+        return identity
     }
 
     static func canonicalLocalPath(_ url: URL) throws -> String {
@@ -174,8 +184,7 @@ public struct SystemEnvironmentFileAccess: EnvironmentFileAccess {
     @discardableResult
     private func run(_ destination: String, script: String, arguments: [String], input: Data? = nil) throws -> Data {
         try Self.validate(destination)
-        func quote(_ argument: String) -> String { "'" + argument.replacingOccurrences(of: "'", with: "'\\''") + "'" }
-        let command = "sh -c " + ([script, "nanopanda"] + arguments).map(quote).joined(separator: " ")
+        let command = "sh -c " + ([script, "nanopanda"] + arguments).map(Self.shellQuote).joined(separator: " ")
         return try runSSH(destination, command, input)
     }
 
@@ -191,14 +200,107 @@ public struct SystemEnvironmentFileAccess: EnvironmentFileAccess {
         }
     }
 
-    static func sshArguments(_ destination: String, command: String) -> [String] {
-        [
-            "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-            "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
-            "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "-o", "ForwardX11=no",
-            "-o", "PermitLocalCommand=no", "-o", "ControlPath=none", "-o", "RemoteCommand=none",
-            "--", destination, command
-        ]
+    private static func shellQuote(_ argument: String) -> String {
+        "'" + argument.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    private static let sshOptions = [
+        "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "NoHostAuthenticationForLocalhost=no",
+        "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
+        "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "-o", "ForwardX11=no",
+        "-o", "PermitLocalCommand=no", "-o", "ControlPath=none", "-o", "RemoteCommand=none"
+    ]
+
+    private final class SSHConnection: @unchecked Sendable {
+        struct Endpoint {
+            let options: [String]
+            let identity: String?
+        }
+
+        private let lock = NSLock()
+        private var resolved: Endpoint?
+        private let options: [String]
+        private let run: SSHProcess
+
+        init(options: [String], run: @escaping SSHProcess) {
+            self.options = options
+            self.run = run
+        }
+
+        func endpoint(_ destination: String) throws -> Endpoint {
+            try lock.withLock {
+                if let resolved { return resolved }
+                let endpoint = try resolve(destination, overrides: [], visited: [])
+                resolved = endpoint
+                return endpoint
+            }
+        }
+
+        private func resolve(_ destination: String, overrides: [String], visited: Set<[String]>) throws -> Endpoint {
+            let hop = overrides + [destination.lowercased()]
+            guard !visited.contains(hop), visited.count < 32 else {
+                throw PandaError.invalid("SSH 跳板配置包含循环或过多跳转。")
+            }
+            let output = try run(options + ["-G"] + Self.baseOptions + overrides + ["--", destination, "true"], nil)
+            let keys: Set<String> = ["hostname", "user", "port", "hostkeyalias", "proxycommand", "proxyjump", "proxyusefdpass"]
+            var effective: [String: String] = [:]
+            for line in String(decoding: output, as: UTF8.self).split(separator: "\n") {
+                let parts = line.split(separator: " ", maxSplits: 1)
+                if parts.count == 2, keys.contains(String(parts[0])) { effective[String(parts[0])] = String(parts[1]) }
+            }
+            guard let hostname = effective["hostname"], !hostname.contains("@"),
+                  let user = effective["user"], let port = effective["port"],
+                  let number = Int(port), (1...65535).contains(number) else {
+                throw PandaError.invalid("无法读取有效的 SSH 连接目标。")
+            }
+            try validate(user + "@" + hostname)
+            let hostKeyAlias = effective["hostkeyalias"] ?? (number == 22 ? hostname : "[\(hostname)]:\(port)")
+            try validate(hostKeyAlias)
+            let hostOption = hostname.replacingOccurrences(of: "%", with: "%%")
+            var pinned = ["-o", "HostName=\(hostOption)", "-l", user, "-p", port,
+                          "-o", "CanonicalizeHostname=no", "-o", "HostKeyAlias=\(hostKeyAlias)"]
+            var identity = effective
+                .filter { $0.key != "proxyusefdpass" || $0.value == "yes" }
+                .map { "\($0.key) \($0.value)" }.sorted()
+            if let chain = effective["proxyjump"], chain != "none" {
+                var jumps = chain.components(separatedBy: ",")
+                let last = jumps.removeLast()
+                guard let jump = URLComponents(string: last.hasPrefix("ssh://") ? last : "ssh://" + last),
+                      let host = jump.host, jump.password == nil, jump.path.isEmpty,
+                      jump.query == nil, jump.fragment == nil else {
+                    throw PandaError.invalid("无法读取有效的 SSH 跳板。")
+                }
+                let alias = host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
+                try validate(alias)
+                var jumpOverrides: [String] = []
+                if let user = jump.user {
+                    try validate(user + "@" + alias)
+                    jumpOverrides += ["-l", user]
+                }
+                if let port = jump.port { jumpOverrides += ["-p", String(port)] }
+                if !jumps.isEmpty { jumpOverrides += ["-J", jumps.joined(separator: ",")] }
+                let route = try resolve(alias, overrides: jumpOverrides, visited: visited.union([hop]))
+                let command = (["/usr/bin/ssh"] + options + Self.baseOptions + route.options)
+                    .map { shellQuote($0.replacingOccurrences(of: "%", with: "%%")) }
+                    .joined(separator: " ")
+                let destination = shellQuote(alias.replacingOccurrences(of: "%", with: "%%"))
+                pinned += ["-o", "ProxyUseFdpass=no", "-o", "ProxyCommand=\(command) -W '[%h]:%p' -- \(destination)"]
+                identity.append(route.identity ?? "")
+            } else {
+                var command = effective["proxycommand"] ?? "none"
+                if effective["hostkeyalias"] == nil {
+                    let originalHost = String(destination.split(separator: "@").last ?? "")
+                    command = command.replacingOccurrences(of: #"(?<!%)((?:%%)*)%k"#,
+                        with: "$1" + originalHost.replacingOccurrences(of: "%", with: "%%"),
+                        options: .regularExpression)
+                }
+                pinned += ["-o", "ProxyUseFdpass=\(effective["proxyusefdpass"] == "yes" ? "yes" : "no")",
+                           "-o", "ProxyCommand=\(command)"]
+            }
+            return Endpoint(options: pinned, identity: SyncEngine.digest(Data(identity.joined(separator: "\n").utf8)))
+        }
+
+        private static let baseOptions = SystemEnvironmentFileAccess.sshOptions
     }
 }
 
@@ -279,6 +381,12 @@ private extension SystemEnvironmentFileAccess {
         printf 'missing\n'
     else
         fail '目标路径不是普通文件。'
+    fi
+    """#
+
+    static let fileIdentityScript = #"""
+    if [ -f "$1" ]; then
+        stat -c '%d:%i' "$1" 2>/dev/null || stat -f '%d:%i' "$1" 2>/dev/null || :
     fi
     """#
 

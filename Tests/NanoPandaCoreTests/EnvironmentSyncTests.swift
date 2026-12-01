@@ -116,6 +116,45 @@ final class EnvironmentSyncTests: XCTestCase {
         XCTAssertEqual(removal.tools.first(where: { $0.tool == .claudeCode })?.removedIDs, [])
     }
 
+    func testStaleWritePreservesExternallyWrittenProposedBytes() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let access = DisconnectingAccess(home: home, disconnectOnWrite: false, externalWriteOnReplace: true)
+        let fixture = try Fixture(target: .ssh("work"), tools: [.claudeCode, .cursor]) { _ in access }
+
+        let result = try fixture.engine.apply(fixture.engine.preview(fixture.registry, environmentID: fixture.environment.id))
+
+        XCTAssertEqual(result.tools.map(\.status), [.rolledBack, .failed])
+        XCTAssertNil(try access.read(home.appendingPathComponent(ToolID.claudeCode.relativePath).path).data)
+        let external = try access.read(home.appendingPathComponent(ToolID.cursor.relativePath).path)
+        XCTAssertEqual(try AgentAdapter(.cursor).read(external.data).map(\.id), ["collision"])
+        XCTAssertFalse(try fixture.engine.hasPendingReconciliation(environmentID: fixture.environment.id))
+    }
+
+    func testRegistrySavePreservesEnvironmentWithPendingReconciliation() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let access = DisconnectingAccess(home: home)
+        let fixture = try Fixture(target: .ssh("work"), tools: [.cursor]) { _ in access }
+        let store = fixture.engine.store
+        let original = try store.load()
+        var removed = original
+        removed.environments = []
+        var retargeted = original
+        retargeted.environments[0].target = .ssh("different")
+
+        let preview = try fixture.engine.preview(original, environmentID: fixture.environment.id)
+        XCTAssertEqual(try fixture.engine.apply(preview).tools.map(\.status), [.unknown])
+        XCTAssertThrowsError(try store.save(removed, replacing: original))
+        XCTAssertThrowsError(try store.save(retargeted, replacing: original))
+        XCTAssertEqual(try store.load(), original)
+
+        access.reconnect()
+        XCTAssertEqual(try fixture.engine.reconcile(environmentID: fixture.environment.id).tools.map(\.status), [.applied])
+        try store.save(retargeted, replacing: original)
+        try store.save(removed, replacing: retargeted)
+    }
+
     func testChangedEffectiveSSHConnectionInvalidatesPreviewAndBackup() throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }
@@ -196,12 +235,14 @@ final class EnvironmentSyncTests: XCTestCase {
         private var state = State.ready
         private var connection = "original-host"
         private let disconnectOnWrite: Bool
+        private let externalWriteOnReplace: Bool
         private enum State { case ready, disconnected, reconnected }
         private struct Disconnected: Error {}
 
-        init(home: URL, disconnectOnWrite: Bool = true) {
+        init(home: URL, disconnectOnWrite: Bool = true, externalWriteOnReplace: Bool = false) {
             local = SystemEnvironmentFileAccess(target: .local, home: home)
             self.disconnectOnWrite = disconnectOnWrite
+            self.externalWriteOnReplace = externalWriteOnReplace
         }
 
         func connectionIdentity() throws -> String? {
@@ -229,6 +270,10 @@ final class EnvironmentSyncTests: XCTestCase {
 
         func replace(_ path: String, expected: EnvironmentFileSnapshot, with snapshot: EnvironmentFileSnapshot) throws {
             try lock.withLock {
+                if externalWriteOnReplace, path.hasSuffix(ToolID.cursor.relativePath), state == .ready {
+                    try local.replace(path, expected: expected, with: snapshot)
+                    state = .reconnected
+                }
                 try local.replace(path, expected: expected, with: snapshot)
                 if disconnectOnWrite, path.hasSuffix(ToolID.cursor.relativePath), state == .ready {
                     state = .disconnected

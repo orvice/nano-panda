@@ -84,6 +84,104 @@ final class EnvironmentFileAccessTests: XCTestCase {
         XCTAssertThrowsError(try access.testConnection())
     }
 
+    func testRemotePreviewRejectsFileAliasesAndConservativelyChecksMissingFiles() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try LocalFile.privateDirectory(root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let home = try SystemEnvironmentFileAccess.canonicalLocalPath(root)
+        let access = SystemEnvironmentFileAccess(target: .ssh("nas")) { _, command, input in
+            try EnvironmentCommand.run(executable: "/bin/sh", arguments: ["-c", command], input: input,
+                                       environment: ["HOME": home, "PATH": "/usr/bin:/bin"])
+        }
+        let store = RegistryStore(directory: root.appendingPathComponent("state"))
+        let engine = SyncEngine(store: store, fileAccess: { _ in access })
+        let original = Data("{}".utf8)
+        let first = root.appendingPathComponent("first.json")
+        let second = root.appendingPathComponent("second.json")
+        try LocalFile.write(original, to: first)
+        try FileManager.default.linkItem(at: first, to: second)
+        var registry = Registry()
+        let server = MCPServer(id: "shared", transport: .stdio(command: "test", args: [], env: [:]))
+        try registry.upsertServer(server)
+        registry.profiles[0].serverIDs = [server.id]
+        registry.environments[0].target = .ssh("nas")
+        registry.environments[0].enabledTools = [.cursor, .geminiCLI]
+        registry.environments[0].customPaths = [.cursor: "~/first.json", .geminiCLI: "~/second.json"]
+        let environmentID = registry.environments[0].id
+
+        let aliases = try engine.preview(registry, environmentID: environmentID)
+        XCTAssertFalse(aliases.canApply)
+        XCTAssertEqual(aliases.tools.map(\.status), [.unavailable, .unavailable])
+        XCTAssertEqual(try Data(contentsOf: first), original)
+        XCTAssertEqual(try Data(contentsOf: second), original)
+
+        try FileManager.default.removeItem(at: second)
+        try LocalFile.write(original, to: second)
+        XCTAssertTrue(try engine.preview(registry, environmentID: environmentID).canApply)
+
+        registry.environments[0].customPaths = [.cursor: "~/Case.json", .geminiCLI: "~/case.json"]
+        let missing = try engine.preview(registry, environmentID: environmentID)
+        XCTAssertFalse(missing.canApply)
+        XCTAssertEqual(missing.tools.map(\.status), [.unavailable, .unavailable])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("Case.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("case.json").path))
+    }
+
+    func testSSHFreezesDestinationAndJumpBeforeRunningRemoteCommands() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try LocalFile.privateDirectory(root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let config = root.appendingPathComponent("ssh_config")
+        let observed = root.appendingPathComponent("observed")
+        func writeConfig(suffix: String, port: Int, jumpPort: Int) throws {
+            let contents = """
+            Host nas
+              HostName nas-\(suffix).example
+              User account-\(suffix)
+              Port \(port)
+              HostKeyAlias known-\(suffix)
+              IdentityFile ~/.ssh/nas_key
+              ProxyJump bastion
+            Host bastion
+              HostName jump-\(suffix).example
+              User route-\(suffix)
+              Port \(jumpPort)
+              IdentityFile ~/.ssh/jump_key
+            """
+            try LocalFile.write(Data(contents.utf8), to: config)
+        }
+        try writeConfig(suffix: "original", port: 2022, jumpPort: 2202)
+        let target = EnvironmentTarget.ssh("nas")
+        let runner: SystemEnvironmentFileAccess.SSHProcess = { arguments, _ in
+            if arguments.contains("-G") {
+                return try EnvironmentCommand.run(executable: "/usr/bin/ssh", arguments: arguments, input: nil)
+            }
+            let effective = try EnvironmentCommand.run(
+                executable: "/usr/bin/ssh", arguments: ["-G"] + arguments, input: nil
+            )
+            try effective.write(to: observed)
+            return Data()
+        }
+        let access = SystemEnvironmentFileAccess(target: target, sshOptions: ["-F", config.path], runCommand: runner)
+        let originalIdentity = try XCTUnwrap(access.connectionIdentity())
+        try writeConfig(suffix: "changed", port: 2222, jumpPort: 2220)
+        try access.testConnection()
+
+        let effective = try String(contentsOf: observed, encoding: .utf8)
+        XCTAssertTrue(effective.contains("\nhostname nas-original.example\n"))
+        XCTAssertTrue(effective.contains("\nuser account-original\n"))
+        XCTAssertTrue(effective.contains("\nport 2022\n"))
+        XCTAssertTrue(effective.contains("\nhostkeyalias known-original\n"))
+        XCTAssertTrue(effective.contains("\nidentityfile ~/.ssh/nas_key\n"))
+        let route = try XCTUnwrap(effective.split(separator: "\n").first { $0.hasPrefix("proxycommand ") })
+        XCTAssertTrue(route.contains("jump-original.example"))
+        XCTAssertTrue(route.contains("route-original"))
+        XCTAssertTrue(route.contains("2202"))
+        XCTAssertEqual(try access.connectionIdentity(), originalIdentity)
+        let fresh = SystemEnvironmentFileAccess(target: target, sshOptions: ["-F", config.path], runCommand: runner)
+        XCTAssertNotEqual(try fresh.connectionIdentity(), originalIdentity)
+    }
+
     func testSystemSSHAgainstControlledHost() throws {
         let environment = ProcessInfo.processInfo.environment
         let config = try controlledSSHVariable(environment["NANOPANDA_TEST_SSH_CONFIG"])
@@ -91,28 +189,14 @@ final class EnvironmentFileAccessTests: XCTestCase {
         let home = try controlledSSHVariable(environment["NANOPANDA_TEST_SSH_HOME"])
 
         let target = EnvironmentTarget.ssh("nanopanda-test")
-        let rejected = SystemEnvironmentFileAccess(target: target) { destination, command, input in
-            try EnvironmentCommand.run(
-                executable: "/usr/bin/ssh",
-                arguments: ["-o", "UserKnownHostsFile=/dev/null", "-F", config] +
-                    SystemEnvironmentFileAccess.sshArguments(destination, command: command),
-                input: input
-            )
+        let runner: SystemEnvironmentFileAccess.SSHProcess = { arguments, input in
+            try EnvironmentCommand.run(executable: "/usr/bin/ssh", arguments: arguments, input: input)
         }
+        let rejected = SystemEnvironmentFileAccess(
+            target: target, sshOptions: ["-o", "UserKnownHostsFile=/dev/null", "-F", config], runCommand: runner
+        )
         XCTAssertThrowsError(try rejected.testConnection())
-        let access = SystemEnvironmentFileAccess(target: target, sshConfiguration: { destination in
-            try EnvironmentCommand.run(
-                executable: "/usr/bin/ssh",
-                arguments: ["-F", config, "-G"] + SystemEnvironmentFileAccess.sshArguments(destination, command: "true"),
-                input: nil
-            )
-        }) { destination, command, input in
-            try EnvironmentCommand.run(
-                executable: "/usr/bin/ssh",
-                arguments: ["-F", config] + SystemEnvironmentFileAccess.sshArguments(destination, command: command),
-                input: input
-            )
-        }
+        let access = SystemEnvironmentFileAccess(target: target, sshOptions: ["-F", config], runCommand: runner)
         try access.testConnection()
         XCTAssertNotNil(try access.connectionIdentity())
         XCTAssertEqual(try access.resolvePath("", for: .geminiCLI), home + "/.gemini/settings.json")

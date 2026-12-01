@@ -111,9 +111,6 @@ extension AppState {
         }
         var updated = registry
         if let original {
-            if original.target != environment.target, try engine.hasPendingReconciliation(environmentID: original.id) {
-                throw PandaError.invalid("请先核对此环境的写入状态，再更改连接目标。")
-            }
             guard let index = updated.environments.firstIndex(where: { $0.id == original.id }),
                   updated.environments[index] == original else {
                 throw PandaError.stale("环境已更改。请重新打开编辑器。")
@@ -134,9 +131,6 @@ extension AppState {
         var updated = registry
         updated.environments.removeAll { $0.id == environment.id }
         do {
-            guard try !engine.hasPendingReconciliation(environmentID: environment.id) else {
-                throw PandaError.invalid("请先核对此环境的写入状态，再删除环境。")
-            }
             try save(updated)
             environmentResults.removeValue(forKey: environment.id)
         }

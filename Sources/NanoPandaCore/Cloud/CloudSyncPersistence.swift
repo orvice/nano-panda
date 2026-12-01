@@ -98,14 +98,17 @@ extension RegistryStore {
             let servers = workspace.servers.ordered(like: expected.servers)
             let profiles = workspace.profiles.ordered(like: expected.profiles)
             guard expected.servers != servers || expected.profiles != profiles || restorationID != nil else { return }
+            var updated = expected
+            updated.servers = servers
+            updated.profiles = profiles
+            if let restorationID {
+                updated.cloudRestorationID = restorationID
+                try validateProfileBindings(in: updated, replacing: expected)
+            }
             let backupDirectory = directory.appendingPathComponent("cloud-registry-backups", isDirectory: true)
             let backupURL = backupDirectory.appendingPathComponent(UUID().uuidString + ".json")
             let backup = try LocalFile.read(registryURL) ?? JSONEncoder().encode(expected)
             try LocalFile.write(backup, to: backupURL, permissions: 0o600)
-            var updated = expected
-            updated.servers = servers
-            updated.profiles = profiles
-            if let restorationID { updated.cloudRestorationID = restorationID }
             try write(updated)
         }
     }
