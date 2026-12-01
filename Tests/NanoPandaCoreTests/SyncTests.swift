@@ -206,6 +206,22 @@ final class SyncTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: engine.home.appendingPathComponent("custom.json").path))
     }
 
+    func testAntigravityDefaultPathAndCustomOverride() throws {
+        var registry = Registry()
+        let expectedDefault = engine.home.appendingPathComponent(".gemini/config/mcp_config.json")
+        XCTAssertEqual(engine.path(for: .antigravity, in: registry), expectedDefault)
+
+        registry.servers = [server("ag-server", tools: [.antigravity])]
+        try engine.store.save(registry, replacing: Registry())
+        _ = try engine.apply(engine.preview(registry))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: expectedDefault.path))
+        XCTAssertEqual(try AgentAdapter(.antigravity).read(Data(contentsOf: expectedDefault)).map(\.id), ["ag-server"])
+
+        registry.customPaths[.antigravity] = "~/.gemini/antigravity/mcp_config.json"
+        let expectedLegacy = engine.home.appendingPathComponent(".gemini/antigravity/mcp_config.json")
+        XCTAssertEqual(engine.path(for: .antigravity, in: registry), expectedLegacy)
+    }
+
     func testJointWriteRollsBackEarlierFileWhenLaterTargetCannotBeCreated() throws {
         let claude = try write("{}", to: .claudeCode)
         let readOnly = engine.home.appendingPathComponent("read-only")
