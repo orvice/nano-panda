@@ -154,7 +154,9 @@ public struct AgentAdapter {
     private func jsonConfig(_ text: String) throws -> (
         document: JSONDocument, key: String, servers: JSONDocument.Node?, nested: Bool
     ) {
-        let document = try JSONDocument(text, allowsComments: tool == .openCode)
+        let content = text.hasPrefix("\u{FEFF}") ? text.dropFirst() : text[...]
+        let isBlank = content.utf8.allSatisfy { [9, 10, 13, 32].contains($0) }
+        let document = try JSONDocument(isBlank ? "{}\n" : text, allowsComments: tool == .openCode)
         guard document.root.members != nil else { throw PandaError.invalid("配置根节点必须为 JSON 对象。") }
         let key = tool == .openCode ? "mcp" : "mcpServers"
         let section = document.root[key]
