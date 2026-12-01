@@ -22,7 +22,7 @@ public enum ToolID: String, Codable, CaseIterable, Identifiable, Hashable, Senda
         switch self {
         case .claudeCode: return ".claude.json"
         case .codex: return ".codex/config.toml"
-        case .antigravity: return ".gemini/antigravity/mcp_config.json"
+        case .antigravity: return ".gemini/config/mcp_config.json"
         case .claudeDesktop: return "Library/Application Support/Claude/claude_desktop_config.json"
         case .cursor: return ".cursor/mcp.json"
         case .windsurf: return ".codeium/windsurf/mcp_config.json"

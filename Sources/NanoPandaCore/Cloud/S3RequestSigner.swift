@@ -3,7 +3,8 @@ import Foundation
 
 enum S3RequestSigner {
     static func sign(
-        _ request: URLRequest, region: String, accessKeyID: String, secretAccessKey: String, at date: Date
+        _ request: URLRequest, region: String, accessKeyID: String, secretAccessKey: String,
+        sessionToken: String? = nil, at date: Date
     ) throws -> URLRequest {
         guard let url = request.url, let address = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let host = address.percentEncodedHost, let method = request.httpMethod else {
@@ -21,6 +22,9 @@ enum S3RequestSigner {
         signedHeaders["host"] = hostHeader
         signedHeaders["x-amz-date"] = timestamp
         signedHeaders["x-amz-content-sha256"] = payloadHash
+        if let sessionToken {
+            signedHeaders["x-amz-security-token"] = sessionToken
+        }
 
         let names = signedHeaders.keys.sorted()
         let canonicalHeaders = names.compactMap { name in

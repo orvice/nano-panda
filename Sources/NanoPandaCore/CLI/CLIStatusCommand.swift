@@ -8,7 +8,13 @@ enum CLIStatusCommand {
         let exitCode: Int32
     }
 
-    static func run(executable: URL, arguments: [String], timeout: Duration = .seconds(35)) -> Output? {
+    static func run(
+        executable: URL,
+        arguments: [String],
+        timeout: Duration = .seconds(35),
+        environmentEdit: ((inout [String: String]) -> Void)? = nil,
+        shouldCancel: @escaping () -> Bool = { Task.isCancelled }
+    ) -> Output? {
         let output = Pipe()
         let errors = Pipe()
         let process = Process()
@@ -19,14 +25,18 @@ enum CLIStatusCommand {
         process.standardOutput = output
         process.standardError = errors
         var environment = ProcessInfo.processInfo.environment
-        for variable in ["GH_DEBUG", "GLAB_DEBUG", "DEBUG", "GIT_TRACE", "GIT_TRACE_CURL", "GIT_CURL_VERBOSE"] {
-            environment.removeValue(forKey: variable)
+        if let environmentEdit {
+            environmentEdit(&environment)
+        } else {
+            for variable in ["GH_DEBUG", "GLAB_DEBUG", "DEBUG", "GIT_TRACE", "GIT_TRACE_CURL", "GIT_CURL_VERBOSE"] {
+                environment.removeValue(forKey: variable)
+            }
+            environment["GH_PROMPT_DISABLED"] = "1"
+            environment["GH_NO_UPDATE_NOTIFIER"] = "1"
+            environment["GIT_TERMINAL_PROMPT"] = "0"
+            environment["GLAB_SEND_TELEMETRY"] = "false"
+            environment["NO_COLOR"] = "1"
         }
-        environment["GH_PROMPT_DISABLED"] = "1"
-        environment["GH_NO_UPDATE_NOTIFIER"] = "1"
-        environment["GIT_TERMINAL_PROMPT"] = "0"
-        environment["GLAB_SEND_TELEMETRY"] = "false"
-        environment["NO_COLOR"] = "1"
         process.environment = environment
 
         do { try process.run() }
@@ -44,7 +54,7 @@ enum CLIStatusCommand {
         let deadline = clock.now + timeout
 
         while process.isRunning || descriptors.contains(where: { $0.fd >= 0 }) {
-            guard clock.now < deadline, !Task.isCancelled else {
+            guard clock.now < deadline, !shouldCancel() else {
                 stop(process)
                 return nil
             }

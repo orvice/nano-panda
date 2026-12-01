@@ -78,7 +78,7 @@ public struct CloudRemote: Sendable {
 
     public func read(_ key: String) async throws -> CloudRemoteObject? {
         try CloudAddress.validateKey(key)
-        let result = try await send(backend.request("GET", key: key, headers: [:], body: nil))
+        let result = try await send(try await backend.request("GET", key: key, headers: [:], body: nil))
         if result.status == 404 { return nil }
         try result.requireSuccess()
         return CloudRemoteObject(data: result.data, etag: result.response.value(forHTTPHeaderField: "ETag"))
@@ -86,7 +86,7 @@ public struct CloudRemote: Sendable {
 
     public func metadata(_ key: String) async throws -> CloudRemoteMetadata? {
         try CloudAddress.validateKey(key)
-        let result = try await send(backend.request("HEAD", key: key, headers: [:], body: nil))
+        let result = try await send(try await backend.request("HEAD", key: key, headers: [:], body: nil))
         if result.status == 404 { return nil }
         try result.requireSuccess()
         return CloudRemoteMetadata(
@@ -105,7 +105,7 @@ public struct CloudRemote: Sendable {
         }
         var headers = condition.headers
         headers["Content-Type"] = "application/json"
-        let request = try backend.request("PUT", key: key, headers: headers, body: data)
+        let request = try await backend.request("PUT", key: key, headers: headers, body: data)
         let result = try await backend.write(request, key: key, send: send)
         if condition != .none {
             if result.status == 412 {
@@ -125,7 +125,7 @@ public struct CloudRemote: Sendable {
 
     public func delete(_ key: String) async throws {
         try CloudAddress.validateKey(key)
-        let result = try await send(backend.request("DELETE", key: key, headers: [:], body: nil))
+        let result = try await send(try await backend.request("DELETE", key: key, headers: [:], body: nil))
         if result.status != 404 { try result.requireSuccess() }
     }
 
@@ -204,7 +204,7 @@ struct CloudHTTPResult {
 typealias SendCloudRequest = (URLRequest) async throws -> CloudHTTPResult
 
 protocol CloudRemoteBackend: Sendable {
-    func request(_ method: String, key: String?, headers: [String: String], body: Data?) throws -> URLRequest
+    func request(_ method: String, key: String?, headers: [String: String], body: Data?) async throws -> URLRequest
     func write(_ request: URLRequest, key: String, send: SendCloudRequest) async throws -> CloudHTTPResult
     func list(prefix: String, send: SendCloudRequest) async throws -> [String]
     func testConnection(send: SendCloudRequest) async throws
