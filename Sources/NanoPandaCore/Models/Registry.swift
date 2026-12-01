@@ -1,7 +1,15 @@
 import Foundation
 
 public enum ToolID: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
-    case claudeCode, codex, antigravity, claudeDesktop, cursor, windsurf, geminiCLI, openCode
+    case claudeCode, codex, antigravity, claudeDesktop, cursor, geminiCLI, openCode, pi
+    /// 已停止支持的 Windsurf。仅为让保存在注册表、云端快照和备份归档中的旧数据仍可解码而保留，
+    /// 不会出现在 `allCases` 中，因此不会成为导入、预览或应用的目标，其配置文件也不会被读取或改写。
+    case windsurf
+
+    /// 当前支持的工具；不含已停止支持的 Windsurf。
+    public static let allCases: [ToolID] = [
+        .claudeCode, .codex, .antigravity, .claudeDesktop, .cursor, .geminiCLI, .openCode, .pi
+    ]
 
     public var id: String { rawValue }
 
@@ -15,6 +23,7 @@ public enum ToolID: String, Codable, CaseIterable, Identifiable, Hashable, Senda
         case .windsurf: return "Windsurf"
         case .geminiCLI: return "Gemini CLI"
         case .openCode: return "OpenCode"
+        case .pi: return "Pi"
         }
     }
 
@@ -28,6 +37,7 @@ public enum ToolID: String, Codable, CaseIterable, Identifiable, Hashable, Senda
         case .windsurf: return ".codeium/windsurf/mcp_config.json"
         case .geminiCLI: return ".gemini/settings.json"
         case .openCode: return ".config/opencode/opencode.json"
+        case .pi: return ".pi/agent/mcp.json"
         }
     }
 }

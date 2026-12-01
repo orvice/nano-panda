@@ -1,6 +1,6 @@
 # Nano Panda
 
-Nano Panda 是一款原生 macOS 应用，用于集中管理本机和 SSH 环境中八款 Agent 工具的个人 MCP 配置。支持 Claude Code、Codex、Antigravity、Claude Desktop、Cursor、Windsurf、Gemini CLI 和 OpenCode。
+Nano Panda 是一款原生 macOS 应用，用于集中管理本机和 SSH 环境中八款 Agent 工具的个人 MCP 配置。支持 Claude Code、Codex、Antigravity、Claude Desktop、Cursor、Gemini CLI、OpenCode 和 Pi。
 
 ## 构建与运行
 
@@ -76,5 +76,9 @@ S3 目标可选「手动密钥」或「本机 AWS Profile」。Profile 模式需
 「创建版本快照」会在同一远端的 `snapshots/` 目录内按主对象路径保存加密历史版本。可先预览目录和 Profile 的差异，再选择恢复内容。拉取和恢复会先备份本机目录和 Profile。写入 Agent 配置需要在环境中确认应用。
 
 中央配置库和备份保存在 `~/Library/Application Support/NanoPanda/`。手动密钥、WebDAV 密码与端到端加密凭据保存在本机私有配置文件中（权限 0600）；AWS Profile 模式不在此保存 S3 密钥。原始配置文件、预览和备份仍可能包含 MCP 配置中的其他凭据。中央配置库和备份文件仅对当前用户开放。
+
+Pi（[pi.dev](https://pi.dev/docs/latest/mcp)）自 0.99 起内置 MCP 支持，无需安装扩展。Nano Panda 读写用户级配置 `~/.pi/agent/mcp.json`（已设置 `PI_CODING_AGENT_DIR` 时为 `$PI_CODING_AGENT_DIR/mcp.json`），根对象为 `mcpServers`，格式与 Claude Code、Cursor 等客户端相同：stdio 使用 `command`、`args`、`env`，远程使用 `url`、`headers`。Pi 仅支持 stdio 和 Streamable HTTP，不支持 SSE；SSE 条目无法导入，应用 SSE 条目时会写成 HTTP 并在预览中提示。Nano Panda 管理 `type`（可省略，不写入）、`command`、`args`、`env`、`url`、`headers` 和 `enabled`，`cwd`、`timeout`、`oauth`、`exposure`、`toolExposure`、`description` 等其他字段，以及 `mcpServers` 以外的设置，导入后保留并在应用时原样写回。Nano Panda 不会写入项目级 `.pi/mcp.json`，该文件只在受信任的项目中生效，且应避免存放凭据。如果安装了 `pi-mcp-adapter` 等替换内置 `/mcp` 的扩展，它同样会读取这份文件。应用后在 Pi 会话中运行 `/reload`，或用 `pi mcp list` 检查连接。
+
+Windsurf 已不再受支持：它不会出现在工具列表中，也不再是导入、预览或应用 Profile 的目标。Nano Panda 不会读取、修改或删除已有的 Windsurf 配置文件（`~/.codeium/windsurf/mcp_config.json`）。中央配置库、环境、云端快照和备份归档中引用 Windsurf 的旧数据仍可正常加载并原样保留，不会再同步到任何文件。
 
 OpenCode 兼容 V1 的 `mcp` 和 V2 的 `mcp.servers`。新文件使用 V2 结构，已有文件沿用检测到的结构。Codex 适配器操作 `mcp_servers` TOML 表及其子表。同步预览会提示无法保留的传输类型、无法映射的 Bearer Token 环境变量，以及 Claude Desktop 的远程 MCP 兼容性。
